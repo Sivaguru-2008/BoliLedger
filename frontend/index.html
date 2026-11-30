@@ -55,16 +55,46 @@
   <main class="container">
     <!-- TAB 1: AUCTION & WEIGHMENT -->
     <section id="ledgerTab" class="tab-panel">
-      <!-- Workflow Legend -->
-      <div class="workflow-bar" aria-label="Lot lifecycle">
-        <span class="wf-step"><span class="wf-num">1</span> Gate Entry</span>
-        <span class="wf-sep" aria-hidden="true">/</span>
-        <span class="wf-step"><span class="wf-num">2</span> Boli (Auction Bid)</span>
-        <span class="wf-sep" aria-hidden="true">/</span>
-        <span class="wf-step"><span class="wf-num">3</span> Tulai (Weighment)</span>
-        <span class="wf-sep" aria-hidden="true">/</span>
-        <span class="wf-step"><span class="wf-num">4</span> Kisan Patti Settlement</span>
-      </div>
+      <!-- Plain-English Process Guide -->
+      <section id="guideCard" class="guide-card">
+        <div class="guide-head">
+          <div>
+            <strong>How Agricultural Market (Mandi) Settlement Works</strong>
+            <span class="guide-sub">Follow these 4 steps for each farmer's produce lot — by voice or by clicking the button on any card.</span>
+          </div>
+          <button id="toggleGuideBtn" class="btn-subtle btn-xs" type="button">Hide Guide</button>
+        </div>
+        <div class="guide-steps">
+          <div class="guide-step">
+            <span class="wf-num">1</span>
+            <div>
+              <strong>Arrival (Gate Entry)</strong>
+              <p>Farmer brings crop bags. Click <b>+ New Lot</b> to register the lot.</p>
+            </div>
+          </div>
+          <div class="guide-step">
+            <span class="wf-num">2</span>
+            <div>
+              <strong>Auction Bid (Boli)</strong>
+              <p>Record the winning buyer &amp; price per 100 kg (Quintal). Unusual prices pause for safety.</p>
+            </div>
+          </div>
+          <div class="guide-step">
+            <span class="wf-num">3</span>
+            <div>
+              <strong>Weighment (Tulai)</strong>
+              <p>Enter bag count &amp; total weight. Payouts &amp; market fees calculate automatically.</p>
+            </div>
+          </div>
+          <div class="guide-step">
+            <span class="wf-num">4</span>
+            <div>
+              <strong>Settle &amp; Receipt</strong>
+              <p>Finalize to lock the lot, print/WhatsApp the farmer receipt, or export accounting XML.</p>
+            </div>
+          </div>
+        </div>
+      </section>
 
       <!-- KPI Summary -->
       <section class="kpi-grid">
@@ -115,12 +145,12 @@
           <div class="header-controls">
             <input id="lotSearchInput" class="search-input" type="search" placeholder="Filter by lot, farmer, crop, buyer..." />
             <select id="lotStateFilter" class="filter-select" aria-label="Filter by lot status">
-              <option value="ALL">All Statuses</option>
-              <option value="GATE_ENTRY">Gate Entry</option>
-              <option value="AUCTION_LOCKED">Auction Locked</option>
-              <option value="REVIEW_FLAGGED">Needs Review</option>
-              <option value="TULAI_RECONCILED">Tulai Reconciled</option>
-              <option value="FINALIZED">Finalized</option>
+              <option value="ALL">All Lots</option>
+              <option value="GATE_ENTRY">1. Waiting for Bid</option>
+              <option value="AUCTION_LOCKED">2. Waiting for Weight</option>
+              <option value="REVIEW_FLAGGED">Needs Price Check</option>
+              <option value="TULAI_RECONCILED">3. Ready to Settle</option>
+              <option value="FINALIZED">4. Settled &amp; Paid</option>
             </select>
             <button id="newLotBtn" class="btn-primary" type="button">+ <span data-i18n="new_lot">New Lot</span></button>
           </div>
@@ -137,13 +167,13 @@
           <span id="dbBackendBadge" class="provider-tag">—</span>
         </div>
         <form id="settingsForm" class="form-grid">
-          <label>Mandi Display Name <input id="setDisplayName" type="text" required /></label>
-          <label>APMC Fee (%) <input id="setApmcPct" type="number" step="0.1" min="0" required /></label>
-          <label>RDF Cess (%) <input id="setRdfPct" type="number" step="0.1" min="0" required /></label>
-          <label>Aadat Commission (%) <input id="setAadatPct" type="number" step="0.1" min="0" required /></label>
-          <label>Hamali / Bag (₹) <input id="setHamali" type="number" step="0.5" min="0" required /></label>
-          <label>Tulai / Bag (₹) <input id="setTulai" type="number" step="0.5" min="0" required /></label>
-          <label class="checkbox-row"><input id="setGstAadat" type="checkbox" /> Apply 5% GST on Aadat (SAC 9986)</label>
+          <label>Market Display Name <input id="setDisplayName" type="text" required /></label>
+          <label>Market Committee Fee (APMC %) <input id="setApmcPct" type="number" step="0.1" min="0" required /></label>
+          <label>Rural Development Cess (RDF %) <input id="setRdfPct" type="number" step="0.1" min="0" required /></label>
+          <label>Agent Commission (Aadat %) <input id="setAadatPct" type="number" step="0.1" min="0" required /></label>
+          <label>Loading Fee / Bag (Hamali ₹) <input id="setHamali" type="number" step="0.5" min="0" required /></label>
+          <label>Weighing Fee / Bag (Tulai ₹) <input id="setTulai" type="number" step="0.5" min="0" required /></label>
+          <label class="checkbox-row"><input id="setGstAadat" type="checkbox" /> Apply 5% GST on Agent Commission (SAC 9986)</label>
           <label>Set or Change Workspace PIN <input id="setPin" type="password" inputmode="numeric" placeholder="Leave blank to keep existing" /></label>
           <label class="checkbox-row"><input id="clearPin" type="checkbox" /> Remove PIN lock from this workspace</label>
           <div class="form-actions">
@@ -244,7 +274,7 @@
           <option value="en-IN">EN (India)</option>
         </select>
         <input id="manualVoiceInput" type="text" placeholder="Type or dictate a command (e.g. Lot number, crop, rate, buyer)..." />
-        <button id="syntaxToggleBtn" class="btn-dock-ghost" type="button" title="Show voice command format">Format</button>
+        <button id="syntaxToggleBtn" class="btn-dock-ghost" type="button" title="Show voice command examples">How to Speak</button>
         <button id="sendTextBtn" class="send-btn" type="button">Submit</button>
         <button id="pttBtn" class="ptt-btn" type="button">
           <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
@@ -305,10 +335,10 @@
         <label>Crop <input id="editCrop" list="cropOptions" required /></label>
         <label>Buyer <input id="editBuyer" list="buyerOptions" placeholder="Pending auction" /></label>
         <datalist id="buyerOptions"></datalist>
-        <label>Rate (₹ / Qtl) <input id="editRate" type="number" step="1" min="0" /></label>
-        <label>Bags <input id="editBags" type="number" step="1" min="0" /></label>
-        <label>Net Weight (Qtl) <input id="editWeight" type="number" step="0.01" min="0" /></label>
-        <label>Cut Deduction (Kg) <input id="editCut" type="number" step="0.5" min="0" /></label>
+        <label>Price per 100 kg (₹ / Quintal) <input id="editRate" type="number" step="1" min="0" /></label>
+        <label>Bag Count <input id="editBags" type="number" step="1" min="0" /></label>
+        <label>Net Weight (Quintals, 1 Qtl = 100 kg) <input id="editWeight" type="number" step="0.01" min="0" /></label>
+        <label>Moisture / Dust Deduction (kg) <input id="editCut" type="number" step="0.5" min="0" /></label>
         <div class="form-actions">
           <button type="submit" class="btn-primary">Save Changes</button>
         </div>

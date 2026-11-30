@@ -425,47 +425,67 @@ function renderLots(lots) {
       const s = lot.settlement;
       settlementHTML = `
         <div class="settlement-box">
-          <div class="settlement-row"><span>Billable Weight</span><span>${s.billable_weight_qtl} Qtl</span></div>
-          <div class="settlement-row"><span>Gross Value (0% GST Exempt)</span><span>₹${s.gross_produce_value_exempt.toLocaleString("en-IN")}</span></div>
-          <div class="settlement-row"><span>Hamali + Tulai Deductions</span><span>-₹${s.total_farmer_deductions.toLocaleString("en-IN")}</span></div>
-          <div class="settlement-row total"><span>Net Farmer Payable (Kisan Patti)</span><span>₹${s.net_farmer_payable.toLocaleString("en-IN")}</span></div>
-          <div class="settlement-row"><span>Buyer Total (incl. APMC + Aadat + GST)</span><strong>₹${s.net_buyer_receivable.toLocaleString("en-IN")}</strong></div>
+          <div class="settlement-row"><span>Billable Weight</span><span>${s.billable_weight_qtl} Qtl (${(s.billable_weight_qtl * 100).toLocaleString("en-IN")} kg)</span></div>
+          <div class="settlement-row"><span>Gross Crop Value (0% GST Exempt)</span><span>₹${s.gross_produce_value_exempt.toLocaleString("en-IN")}</span></div>
+          <div class="settlement-row"><span>Loading &amp; Weighing Fees (Hamali + Tulai)</span><span>-₹${s.total_farmer_deductions.toLocaleString("en-IN")}</span></div>
+          <div class="settlement-row total"><span>Net Farmer Payout (Kisan Patti)</span><span>₹${s.net_farmer_payable.toLocaleString("en-IN")}</span></div>
+          <div class="settlement-row"><span>Total Buyer Invoice (incl. Market Fee, Commission &amp; GST)</span><strong>₹${s.net_buyer_receivable.toLocaleString("en-IN")}</strong></div>
         </div>`;
     }
 
+    const stateLabels = {
+      GATE_ENTRY: "1. Waiting for Bid",
+      AUCTION_LOCKED: "2. Bid Locked · Needs Weight",
+      REVIEW_FLAGGED: "Needs Price Check",
+      TULAI_RECONCILED: "3. Weighed · Ready to Settle",
+      FINALIZED: "4. Settled & Paid",
+    };
+    const friendlyState = stateLabels[lot.state] || lot.state.replace(/_/g, " ");
+
     const canSplit = lot.state !== "FINALIZED" && (lot.bags || 0) >= 2;
-    const splitBtn = canSplit ? `<button class="btn-subtle" onclick="openSplitLot(${lot.lot_id}, ${lot.bags})">Split</button>` : "";
+    const splitBtn = canSplit ? `<button class="btn-subtle" onclick="openSplitLot(${lot.lot_id}, ${lot.bags})">Split Lot</button>` : "";
 
     let actionsHTML = "";
-    if (lot.state === "TULAI_RECONCILED") {
+    if (lot.state === "GATE_ENTRY") {
       actionsHTML = `<div class="card-actions">
-        <button class="btn-primary" onclick="finalizeLot(${lot.lot_id})">Finalize &amp; Generate Patti</button>
+        <button class="btn-primary" onclick="openEditLot(${lot.lot_id}, 'editBuyer')">Step 2: Record Auction Bid</button>
+        ${splitBtn}
+        <button class="btn-danger-subtle" onclick="deleteLot(${lot.lot_id})">Delete</button>
+      </div>`;
+    } else if (lot.state === "AUCTION_LOCKED") {
+      actionsHTML = `<div class="card-actions">
+        <button class="btn-primary" onclick="openEditLot(${lot.lot_id}, 'editWeight')">Step 3: Enter Weight</button>
+        <button class="btn-subtle" onclick="openEditLot(${lot.lot_id})">Edit Bid</button>
+        ${splitBtn}
+      </div>`;
+    } else if (lot.state === "TULAI_RECONCILED") {
+      actionsHTML = `<div class="card-actions">
+        <button class="btn-primary" onclick="finalizeLot(${lot.lot_id})">Step 4: Finalize &amp; Create Receipt</button>
         <button class="btn-subtle" onclick="openEditLot(${lot.lot_id})">Edit</button>
         ${splitBtn}
       </div>`;
     } else if (lot.state === "FINALIZED") {
       actionsHTML = `<div class="card-actions">
-        <button class="btn-primary" onclick="openPatti(${lot.lot_id})">View Kisan Patti</button>
-        <a class="btn-secondary" href="${escapeHtml(apiUrl(`/api/lots/${lot.lot_id}/tally-xml`, true))}">Export Tally XML</a>
+        <button class="btn-primary" onclick="openPatti(${lot.lot_id})">View &amp; Share Receipt</button>
+        <a class="btn-secondary" href="${escapeHtml(apiUrl(`/api/lots/${lot.lot_id}/tally-xml`, true))}">Download Accounting XML</a>
       </div>`;
     } else {
       actionsHTML = `<div class="card-actions">
-        <button class="btn-subtle" onclick="openEditLot(${lot.lot_id})">Edit</button>
+        <button class="btn-subtle" onclick="openEditLot(${lot.lot_id})">Edit Details</button>
         ${splitBtn}
-        ${lot.state === "GATE_ENTRY" ? `<button class="btn-danger-subtle" onclick="deleteLot(${lot.lot_id})">Delete</button>` : ""}
       </div>`;
     }
 
     card.innerHTML = `
       <div class="lot-top">
         <span class="lot-title">Lot #${lot.lot_id} · ${escapeHtml(lot.crop_name)}</span>
-        <span class="state-pill pill-${lot.state}">${escapeHtml(lot.state.replace(/_/g, " "))}</span>
+        <span class="state-pill pill-${lot.state}">${escapeHtml(friendlyState)}</span>
       </div>
       <div class="lot-meta">
         <div class="meta-cell"><span class="meta-label">Farmer</span><span class="meta-val">${escapeHtml(lot.farmer_name)}</span></div>
-        <div class="meta-cell"><span class="meta-label">Buyer</span><span class="meta-val">${escapeHtml(lot.buyer_name || "Pending Boli")}</span></div>
-        <div class="meta-cell"><span class="meta-label">Rate</span><span class="meta-val">${lot.rate_per_qtl ? "₹" + lot.rate_per_qtl.toLocaleString("en-IN") + "/Qtl" : "—"}</span></div>
-        <div class="meta-cell"><span class="meta-label">Weight</span><span class="meta-val">${lot.net_weight_qtl ? lot.net_weight_qtl + " Qtl (" + lot.bags + " bags)" : lot.bags ? lot.bags + " bags" : "Pending"}</span></div>
+        <div class="meta-cell"><span class="meta-label">Winning Buyer</span><span class="meta-val">${escapeHtml(lot.buyer_name || "Awaiting auction")}</span></div>
+        <div class="meta-cell"><span class="meta-label">Bid Price</span><span class="meta-val">${lot.rate_per_qtl ? "₹" + lot.rate_per_qtl.toLocaleString("en-IN") + " / 100 kg" : "Not bid yet"}</span></div>
+        <div class="meta-cell"><span class="meta-label">Weight &amp; Bags</span><span class="meta-val">${lot.net_weight_qtl ? lot.net_weight_qtl + " Qtl (" + lot.bags + " bags)" : lot.bags ? lot.bags + " bags (Not weighed)" : "Not weighed"}</span></div>
       </div>
       ${anomalyHTML}
       ${settlementHTML}
@@ -675,7 +695,7 @@ window.deleteRegistryItem = async function (itemId) {
   await fetchWorkspace();
 };
 
-window.openEditLot = function (lotId) {
+window.openEditLot = function (lotId, focusFieldId = null) {
   const lot = (appState.lots || []).find((l) => l.lot_id === lotId);
   if (!lot) return;
   document.getElementById("editLotTitleNum").textContent = lot.lot_id;
@@ -688,6 +708,13 @@ window.openEditLot = function (lotId) {
   document.getElementById("editWeight").value = lot.net_weight_qtl || 0;
   document.getElementById("editCut").value = lot.deduction_kg || 0;
   editLotModal.classList.remove("hidden");
+  if (focusFieldId) {
+    const el = document.getElementById(focusFieldId);
+    if (el) {
+      el.focus();
+      if (el.select) el.select();
+    }
+  }
 };
 
 window.openSplitLot = function (lotId, bags) {
@@ -994,6 +1021,20 @@ manualVoiceInput.addEventListener("keydown", (e) => {
     manualVoiceInput.value = "";
   }
 });
+
+const guideCard = document.getElementById("guideCard");
+const toggleGuideBtn = document.getElementById("toggleGuideBtn");
+if (guideCard && toggleGuideBtn) {
+  if (localStorage.getItem("boliledger_hide_guide") === "1") {
+    guideCard.classList.add("collapsed");
+    toggleGuideBtn.textContent = "Show Guide";
+  }
+  toggleGuideBtn.addEventListener("click", () => {
+    const collapsed = guideCard.classList.toggle("collapsed");
+    toggleGuideBtn.textContent = collapsed ? "Show Guide" : "Hide Guide";
+    localStorage.setItem("boliledger_hide_guide", collapsed ? "1" : "0");
+  });
+}
 
 if (lotSearchInput) lotSearchInput.addEventListener("input", () => renderLots(appState.lots || []));
 if (lotStateFilter) lotStateFilter.addEventListener("change", () => renderLots(appState.lots || []));
