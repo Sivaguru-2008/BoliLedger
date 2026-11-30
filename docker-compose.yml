@@ -8,22 +8,20 @@ services:
       - "8000:8000"
     environment:
       PORT: "8000"
+      APP_ENV: ${APP_ENV:-production}
+      # No default: compose refuses to start without a real secret.
+      APP_SECRET: ${APP_SECRET:?Set APP_SECRET (32+ random characters) in .env; see .env.example}
       SQLITE_PATH: /app/data/boliledger.db
       DATABASE_URL: ${DATABASE_URL:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       WISPR_API_KEY: ${WISPR_API_KEY:-}
       SARVAM_API_KEY: ${SARVAM_API_KEY:-}
-      APP_SECRET: ${APP_SECRET:-boliledger-dev-secret-change-me}
-      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+      # Empty = same-origin only (the bundled UI needs nothing else).
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
     volumes:
       - boliledger_data:/app/data
     restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5)"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
+    stop_grace_period: 20s
 
 volumes:
   boliledger_data:

@@ -1,14 +1,23 @@
 import base64
 import json
+import logging
 import os
-from typing import Any, Dict, Optional
+import re
+from typing import Any, Dict, Optional, Tuple
 
 import httpx
 
-from .nlp_engine import apply_safety_gates, normalize_indian_numbers, parse_utterance
+from .nlp_engine import (
+    apply_safety_gates,
+    build_confirm_result,
+    match_registry_entity,
+    normalize_indian_numbers,
+    parse_utterance,
+    unclear_result,
+)
 
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash")
-GEMINI_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+log = logging.getLogger("boliledger")
+
 WISPR_REST_URL = "https://platform-api.wisprflow.ai/api/v1/dash/api"
 
 
@@ -99,6 +108,57 @@ Rules:
 }}"""
 
 
+_NUMERIC_TEXT = re.compile(r"^\d+(?:\.\d+)?$")
+
+
+def _to_float(value: Any) -> float:
+    """Coerce an LLM-provided number (2200, "2200", "2,200", "₹2200", "Rs 2200") to float.
+
+    Anything else (lists, dicts, words, negative numbers, NaN) gives 0.0, which the safety
+    gate then treats as "not heard".
+    """
+    if isinstance(value, bool) or value is None:
+        return 0.0
+    if isinstance(value, (int, float)):
+        return float(value) if 0 <= value < float("inf") else 0.0
+    if not isinstance(value, str):
+        return 0.0
+    cleaned = re.sub(r"(?i)^(rs\.?|₹)\s*", "", value.strip()).replace(",", "").strip()
+    return float(cleaned) if _NUMERIC_TEXT.match(cleaned) else 0.0
+
+
+def _to_lot_id(value: Any) -> Optional[int]:
+    """None when the model reports no lot; ValueError when it reports something unusable."""
+    if value in (None, "", 0, "0", "null"):
+        return None
+    num = _to_float(value)
+    if num <= 0 or num != int(num):
+        raise ValueError("unusable lot_id from model")
+    return int(num)
+
+
+def _canonicalize(name: str, entities: list) -> Tuple[str, float]:
+    """Map an LLM-provided name onto the registry deterministically.
+
+    Returns (canonical_name, confidence). Exact canonical/alias matches score 0.98, fuzzy
+    matches use the same matcher as the local engine; names that do not match any registry
+    entry are returned unchanged with confidence 0.40 so the safety gate flags them.
+    The LLM's own confidence numbers are not used for this decision.
+    """
+    clean = (name or "").strip()
+    if not clean:
+        return "", 0.0
+    low = clean.lower()
+    for ent in entities:
+        names = [ent["canonical_name"]] + list(ent.get("aliases") or [])
+        if any(low == str(n).strip().lower() for n in names):
+            return ent["canonical_name"], 0.98
+    ent, score = match_registry_entity(clean, entities)
+    if ent is not None and score >= 0.85:
+        return ent["canonical_name"], float(score)
+    return clean, 0.40
+
+
 def _gemini_payload_to_result(
     parsed_json: Dict[str, Any],
     fallback_transcript: str,
@@ -106,60 +166,49 @@ def _gemini_payload_to_result(
     existing_lots: Dict[int, Dict[str, Any]],
     provider: str,
 ) -> Dict[str, Any]:
-    raw_text = (parsed_json.get("transcript") or fallback_transcript or "").strip()
-    stage = str(parsed_json.get("stage", "BOLI")).upper()
+    """Turn Gemini's JSON into the same result shape as the local parser.
+
+    Gemini is used for transcription and slot extraction only. Everything that affects
+    money is re-validated here: names are re-matched against the registry, numbers are
+    coerced and range-checked by the same deterministic safety gate as local parsing.
+    """
+    if not isinstance(parsed_json, dict):
+        raise ValueError("Gemini response is not a JSON object")
+    raw_text = str(parsed_json.get("transcript") or fallback_transcript or "").strip()
+    normalized = normalize_indian_numbers(raw_text)
+    stage = str(parsed_json.get("stage", "UNCLEAR")).upper()
     if stage not in ("BOLI", "TULAI", "CONFIRM", "QUERY", "UNCLEAR"):
         stage = "UNCLEAR"
 
-    raw_lot_id = parsed_json.get("lot_id")
-    lot_id: Optional[int] = int(raw_lot_id) if raw_lot_id not in (None, "", 0) else None
-    raw_confs = parsed_json.get("confidences") or {}
+    lot_id = _to_lot_id(parsed_json.get("lot_id"))
 
     if stage == "CONFIRM":
-        flagged = [lid for lid, l in existing_lots.items() if l.get("state") == "REVIEW_FLAGGED"]
-        target_id = lot_id if (lot_id in existing_lots) else (flagged[0] if flagged else None)
-        return {
-            "stage": "CONFIRM",
-            "raw_transcript": raw_text,
-            "normalized_transcript": normalize_indian_numbers(raw_text),
-            "slots": {"lot_id": target_id, "confirmed_value": parsed_json.get("confirmed_value")},
-            "confidences": {"lot_id": 0.96 if target_id else 0.30},
-            "overall_confidence": 0.96 if target_id else 0.40,
-            "anomalies": [],
-            "requires_review": False,
-            "provider": provider,
-        }
+        raw_val = parsed_json.get("confirmed_value")
+        confirmed = _to_float(raw_val) if raw_val not in (None, "") else None
+        return build_confirm_result(raw_text, normalized, lot_id, confirmed or None, existing_lots, provider)
 
     if stage == "QUERY":
         return {
             "stage": "QUERY",
             "raw_transcript": raw_text,
-            "normalized_transcript": normalize_indian_numbers(raw_text),
-            "slots": {"lot_id": lot_id},
-            "confidences": {"lot_id": float(raw_confs.get("lot_id", 0.9 if lot_id else 0.5))},
-            "overall_confidence": 0.95 if lot_id else 0.70,
+            "normalized_transcript": normalized,
+            "slots": {"lot_id": lot_id if lot_id in existing_lots else None},
+            "confidences": {"lot_id": 0.9 if lot_id in existing_lots else 0.5},
+            "overall_confidence": 0.95 if lot_id in existing_lots else 0.70,
             "anomalies": [],
             "requires_review": False,
             "provider": provider,
         }
 
-    farmer_in = (parsed_json.get("farmer_name") or "").strip()
-    crop_in = (parsed_json.get("crop_name") or "").strip()
+    farmer_name, f_conf = _canonicalize(str(parsed_json.get("farmer_name") or ""), registry.get("FARMER", []))
+    crop_name, c_conf = _canonicalize(str(parsed_json.get("crop_name") or ""), registry.get("CROP", []))
+    farmer_known = f_conf >= 0.85
+    crop_known = c_conf >= 0.85
 
-    if stage == "UNCLEAR" or (
-        lot_id is None and not (stage == "BOLI" and farmer_in and crop_in)
-    ):
-        return {
-            "stage": "UNCLEAR",
-            "raw_transcript": raw_text,
-            "normalized_transcript": normalize_indian_numbers(raw_text),
-            "slots": {"lot_id": lot_id},
-            "confidences": {"lot_id": 0.0},
-            "overall_confidence": 0.4,
-            "anomalies": [],
-            "requires_review": False,
-            "provider": provider,
-        }
+    if stage == "UNCLEAR" or (lot_id is None and not (stage == "BOLI" and farmer_known and crop_known)):
+        return unclear_result(raw_text, normalized, lot_id, provider)
+    if lot_id is not None and lot_id not in existing_lots and (stage == "TULAI" or not (farmer_known and crop_known)):
+        return unclear_result(raw_text, normalized, lot_id, provider, reason="lot_not_found")
 
     if lot_id is None:
         lot_id = (max(existing_lots.keys()) + 1) if existing_lots else 1
@@ -167,28 +216,26 @@ def _gemini_payload_to_result(
     existing = existing_lots.get(lot_id, {})
 
     if stage == "BOLI":
-        farmer_name = (farmer_in or existing.get("farmer_name") or "").strip()
-        crop_name = (crop_in or existing.get("crop_name") or "").strip()
-        buyer_name = (parsed_json.get("buyer_name") or "").strip()
-        rate = float(parsed_json.get("rate_per_qtl") or 0.0)
+        buyer_name, b_conf = _canonicalize(str(parsed_json.get("buyer_name") or ""), registry.get("BUYER", []))
+        rate = _to_float(parsed_json.get("rate_per_qtl"))
         slots = {
             "lot_id": lot_id,
-            "farmer_name": farmer_name,
-            "crop_name": crop_name,
+            "farmer_name": farmer_name or existing.get("farmer_name", ""),
+            "crop_name": crop_name or existing.get("crop_name", ""),
             "buyer_name": buyer_name,
             "rate_per_qtl": rate,
         }
         confs = {
-            "lot_id": float(raw_confs.get("lot_id", 0.96)),
-            "farmer_name": float(raw_confs.get("farmer_name", 0.95 if farmer_name else 0.40)),
-            "crop_name": float(raw_confs.get("crop_name", 0.95 if crop_name else 0.40)),
-            "buyer_name": float(raw_confs.get("buyer_name", 0.95 if buyer_name else 0.40)),
-            "rate_per_qtl": float(raw_confs.get("rate_per_qtl", 0.95 if rate > 0 else 0.30)),
+            "lot_id": 0.96,
+            "farmer_name": f_conf if farmer_name else (0.95 if existing.get("farmer_name") else 0.40),
+            "crop_name": c_conf if crop_name else (0.95 if existing.get("crop_name") else 0.40),
+            "buyer_name": b_conf,
+            "rate_per_qtl": 0.95 if rate > 0 else 0.30,
         }
     else:
-        bags = int(parsed_json.get("bags") or 0)
-        net_qtl = float(parsed_json.get("net_weight_qtl") or 0.0)
-        ded_kg = float(parsed_json.get("deduction_kg") or 0.0)
+        bags = int(_to_float(parsed_json.get("bags")))
+        net_qtl = _to_float(parsed_json.get("net_weight_qtl"))
+        ded_kg = _to_float(parsed_json.get("deduction_kg"))
         slots = {
             "lot_id": lot_id,
             "bags": bags,
@@ -196,9 +243,9 @@ def _gemini_payload_to_result(
             "deduction_kg": ded_kg,
         }
         confs = {
-            "lot_id": float(raw_confs.get("lot_id", 0.96)),
-            "bags": float(raw_confs.get("bags", 0.95 if bags > 0 else 0.50)),
-            "net_weight_qtl": float(raw_confs.get("net_weight_qtl", 0.95 if net_qtl > 0 else 0.35)),
+            "lot_id": 0.96,
+            "bags": 0.95 if bags > 0 else 0.50,
+            "net_weight_qtl": 0.95 if net_qtl > 0 else 0.35,
             "deduction_kg": 0.95,
         }
 
@@ -208,7 +255,7 @@ def _gemini_payload_to_result(
         confidences=confs,
         registry=registry,
         raw_transcript=raw_text,
-        normalized_transcript=normalize_indian_numbers(raw_text),
+        normalized_transcript=normalized,
         provider=provider,
     )
 
@@ -225,51 +272,99 @@ def _call_gemini(parts: list) -> Optional[Dict[str, Any]]:
         },
     }
     primary = os.getenv("GEMINI_MODEL", "gemini-3.5-flash")
-    models = list(dict.fromkeys([primary, "gemini-3.1-flash-lite"]))
+    fallback = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.1-flash-lite")
+    models = list(dict.fromkeys([m for m in (primary, fallback) if m]))
     for model in models:
         try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-            resp = httpx.post(url, json=body, timeout=20.0)
+            # Key goes in a header, not the URL, so it never appears in request logs.
+            resp = httpx.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                json=body,
+                headers={"x-goog-api-key": api_key},
+                timeout=20.0,
+            )
             if resp.status_code == 200:
                 data = resp.json()
                 text = data["candidates"][0]["content"]["parts"][0]["text"]
-                return json.loads(text)
-            if resp.status_code not in (404, 429, 503):
+                parsed = json.loads(text)
+                return parsed if isinstance(parsed, dict) else None
+            log.warning("Gemini model %s returned HTTP %s", model, resp.status_code)
+            if resp.status_code not in (404, 429, 500, 503):
                 return None
-        except Exception:
+        except (httpx.HTTPError, KeyError, IndexError, ValueError, TypeError) as exc:
+            log.warning("Gemini call to %s failed: %s", model, type(exc).__name__)
             continue
     return None
+
+
+WISPR_MAX_DICTIONARY = 150
+
+
+def _wispr_vocabulary(registry: Dict[str, Any]) -> list:
+    """Today's registry names in every script, so Wispr spells mandi names the way the
+    registry does ("Ramesh Patidar", "Mahalaxmi Onion Exports", "கோதுமை")."""
+    words: list = []
+    for kind in ("FARMER", "BUYER", "CROP"):
+        for item in registry.get(kind, []):
+            for name in [item.get("canonical_name"), item.get("hindi_name"), item.get("tamil_name")] + list(item.get("aliases") or [])[:3]:
+                name = (name or "").strip()
+                if name:
+                    words.append(name)
+    words += ["Lot", "quintal", "kilo", "katte", "bags", "rupaye", "Boli", "Tulai", "Kisan Patti"]
+    return list(dict.fromkeys(words))[:WISPR_MAX_DICTIONARY]
+
+
+def _wispr_languages(lang: str) -> list:
+    """One language forces it; mandi speech mixes English words (lot, quintal, traders) into
+    Hindi, Marathi and Tamil, so non-English requests allow English as well."""
+    iso = (lang or "hi").split("-")[0].lower()
+    return ["en"] if iso == "en" else [iso, "en"]
+
+
+def build_wispr_payload(audio_bytes: bytes, lang: str, registry: Dict[str, Any]) -> Dict[str, Any]:
+    """Request body for POST /api/v1/dash/api as documented at
+    https://api-docs.wisprflow.ai/request_schema (base64 16 kHz WAV + context object)."""
+    return {
+        "audio": base64.b64encode(audio_bytes).decode("ascii"),
+        "language": _wispr_languages(lang),
+        "context": {
+            "app": {"name": "BoliLedger", "type": "other"},
+            "dictionary_context": _wispr_vocabulary(registry),
+            "textbox_contents": {"before_text": "", "selected_text": "", "after_text": ""},
+            "content_text": (
+                "Agricultural mandi auction ledger. Utterances name a lot number, farmer, crop, "
+                "rate in rupees per quintal and buyer, or a weighment in bags, quintals and kilos. "
+                "Example: Lot 14, Ramesh Patidar, gehu, 2240 rupaye, Gupta Traders."
+            ),
+        },
+    }
 
 
 def _call_wispr_stt(audio_bytes: bytes, lang: str, registry: Dict[str, Any]) -> Optional[str]:
     api_key = os.getenv("WISPR_API_KEY", "").strip()
     if not api_key or os.getenv("BOLILEDGER_DISABLE_AI") == "1":
         return None
-    iso_lang = lang.split("-")[0].lower() if lang else "hi"
-    names = [
-        item["canonical_name"]
-        for k in ("FARMER", "BUYER", "CROP")
-        for item in registry.get(k, [])
-    ][:30]
-    payload = {
-        "audio": base64.b64encode(audio_bytes).decode("ascii"),
-        "language": [iso_lang],
-        "context": {
-            "before_text": "APMC mandi names: " + ", ".join(names) + ". ",
-            "after_text": "",
-        },
-    }
     try:
         resp = httpx.post(
             WISPR_REST_URL,
-            json=payload,
+            json=build_wispr_payload(audio_bytes, lang, registry),
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            timeout=15.0,
+            timeout=20.0,
         )
-        if resp.status_code != 200:
-            return None
+    except httpx.HTTPError as exc:
+        log.warning("Wispr transcription request failed: %s", type(exc).__name__)
+        return None
+    if resp.status_code != 200:
+        try:
+            detail = str(resp.json().get("detail", ""))[:200]
+        except ValueError:
+            detail = ""
+        log.warning("Wispr transcription returned HTTP %s %s", resp.status_code, detail)
+        return None
+    try:
         return (resp.json().get("text") or "").strip() or None
-    except Exception:
+    except (ValueError, AttributeError):
+        log.warning("Wispr transcription returned a non-JSON body")
         return None
 
 
@@ -279,12 +374,16 @@ def parse_text_smart(
     registry: Dict[str, Any],
     existing_lots: Dict[int, Dict[str, Any]],
 ) -> Dict[str, Any]:
-    """Use Gemini 2.5 Flash for general multilingual extraction, with deterministic local fallback."""
+    """Gemini extraction when configured, re-validated deterministically; local parser otherwise
+    or whenever Gemini is unavailable or returns something unusable."""
     if ai_capabilities()["gemini_enabled"]:
         prompt = _build_extraction_prompt(lang, registry, existing_lots, transcript=transcript)
         gemini_json = _call_gemini([{"text": prompt}])
         if gemini_json:
-            return _gemini_payload_to_result(gemini_json, transcript, registry, existing_lots, provider="gemini")
+            try:
+                return _gemini_payload_to_result(gemini_json, transcript, registry, existing_lots, provider="gemini")
+            except (ValueError, TypeError, KeyError) as exc:
+                log.warning("Discarding malformed Gemini extraction: %s", type(exc).__name__)
     return parse_utterance(transcript, registry, existing_lots)
 
 
@@ -298,7 +397,9 @@ def parse_audio_smart(
     """
     Transcribe and extract mandi slots from recorded audio:
     1. If WISPR_API_KEY is configured, use Wispr Flow API for context-biased STT -> smart extraction.
-    2. Otherwise use Gemini 2.5 Flash multimodal audio directly.
+    2. Otherwise send the audio to Gemini (multimodal) for transcription + extraction.
+    Raises RuntimeError when no cloud provider is configured or none succeeds; there is
+    no local speech-to-text on the server.
     """
     if ai_capabilities()["wispr_enabled"]:
         wispr_text = _call_wispr_stt(audio_bytes, lang, registry)
@@ -315,7 +416,15 @@ def parse_audio_smart(
             {"inline_data": {"mime_type": mime_type or "audio/wav", "data": audio_b64}},
         ])
         if gemini_json and gemini_json.get("transcript"):
-            return _gemini_payload_to_result(gemini_json, gemini_json["transcript"], registry, existing_lots, provider="gemini-audio")
+            try:
+                return _gemini_payload_to_result(
+                    gemini_json, str(gemini_json["transcript"]), registry, existing_lots, provider="gemini-audio"
+                )
+            except (ValueError, TypeError, KeyError) as exc:
+                log.warning("Malformed Gemini audio extraction (%s); using its transcript locally", type(exc).__name__)
+                res = parse_utterance(str(gemini_json["transcript"]), registry, existing_lots)
+                res["provider"] = "gemini-audio-transcript+local"
+                return res
 
     caps = ai_capabilities()
     if not caps["wispr_enabled"] and not caps["gemini_enabled"]:

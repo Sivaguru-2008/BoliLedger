@@ -29,7 +29,7 @@ flowchart TD
 
     Topbar --> Tab1["Tab 1: Live Auction & Tulai"]
     Topbar --> Tab2["Tab 2: Registry & Rates"]
-    Topbar --> OfflineBtn["4G Online / Offline Mode Toggle"]
+    Topbar --> OfflineBtn["Online / Offline toggle (local queue)"]
 
     Tab1 --> NewLot["+ New Lot Modal (GATE ENTRY)"]
     Tab1 --> VoiceDock["Bottom Voice Dock (Mic / Text / Language)"]
@@ -49,22 +49,23 @@ flowchart TD
 
 ---
 
-## 3. Screen-by-Screen Walkthrough (With Prototype Screenshots)
+## 3. Screen-by-Screen Walkthrough
 
 ### Screen 1: Opening or Creating Your Mandi Workspace
 
 When a new user opens the website (`/`), BoliLedger opens the **Open or Create Mandi Workspace** dialog automatically so different markets or traders never overwrite each other's data.
 
-![Open or Create Mandi Workspace Modal](docs/screenshots/01_workspace_welcome.png)
+![Open or Create Mandi Workspace Modal](docs/screenshots/01_workspace_welcome.jpg)
 
 **How to use it:**
-- **Switch to an existing Mandi:** Click any chip under **Saved Mandis** (for example, `Indore APMC (Demo) (default)`, `Madurai APMC (madurai-live)`, or `Trichy APMC (trichy-live)`).
+- **Switch to an existing Mandi:** Click a chip under **Available Workspaces** (e.g. `Indore APMC (Demo) (default)`). In production only the demo and your current workspace are listed; open others by typing their ID.
 - **Create your own clean Mandi:**
   1. Enter a URL-safe **Workspace ID** (e.g., `koyambedu-chennai`).
   2. Enter a **Display Name** (e.g., `Koyambedu Market Chennai`).
-  3. Leave **"Pre-fill with sample..."** **unchecked** for real business use (starts completely empty), or check it if you want sample farmers, buyers, and crops preloaded.
-  4. Click **Open / Create Workspace**. Your browser URL updates to `/?mandi=your-id` so you can bookmark or share it on any phone or laptop.
-- You can switch workspaces anytime by clicking the **`🏪 <workspace-id>`** button in the top-right header.
+  3. Set a **Workspace PIN** (4–12 digits; required when the server runs with `APP_ENV=production`).
+  4. Leave **"Initialize with starter registry and lots"** **unchecked** for real business use (starts completely empty), or check it to preload sample farmers, buyers and crops.
+  5. Click **Open / Create Workspace**. Your browser URL updates to `/?mandi=your-id` so you can bookmark or share it on any phone or laptop.
+- You can switch workspaces anytime with the workspace button (house icon and ID) in the top-right header.
 
 ---
 
@@ -72,25 +73,26 @@ When a new user opens the website (`/`), BoliLedger opens the **Open or Create M
 
 This is the main workspace where auctions and weighments happen in real time.
 
-![Live Dashboard and Safety Gate](docs/screenshots/02_dashboard_and_safety_gate.png)
+![Live Dashboard and Safety Gate](docs/screenshots/02_dashboard_and_safety_gate.jpg)
 
 #### Top Header Bar
-- **Left (`BL` Badge):** Shows the active Mandi name, connected database (`Supabase Postgres` or `Local SQLite`), and active AI engine (`Wispr + Gemini AI`, `Gemini AI`, or `Local NLP`).
+- **Left (`BL` Badge):** Shows the active Mandi name, connected database (`Supabase Postgres` or `Local SQLite`), and the active speech/language engines, e.g. `Wispr Flow speech-to-text + local parser`, `Wispr Flow speech-to-text + Gemini`, `Gemini`, or `Local parser (no cloud speech key)`.
 - **Right Controls:**
-  - `🏪 default`: Opens the Workspace Switcher.
-  - `● 4G Online` / `● Offline Mode`: Simulates network loss; when offline, voice inputs save locally in your browser and show an **Offline Queue** bar with a **Sync Now** button once 4G returns.
-  - `↻ Reset` *(visible in `default` demo workspace only)*: Resets the 3 sample demo lots back to `GATE ENTRY`.
+  - `default` (house icon): Opens the Workspace Switcher.
+  - `● Online` / `● Offline`: Simulates network loss. Entries made offline are saved on the device for that workspace and shown in an **Offline Queue** bar; **Sync Now** sends them in order once the connection returns (they are parsed at that point, not offline).
+  - `↻ Reset` *(visible in `default` demo workspace only)*: Restores the 3 sample lots, the sample registry and the default fee schedule, so a demo can be replayed with identical results.
 
 #### Navigation Tabs & KPI Cards
-- **Two Main Tabs:**
-  1. **Live Auction & Tulai** (`लाइव बोली और तुलाई` / `நேரடி ஏலம் & எடை`)
+- **Three Tabs:**
+  1. **Auction & Weighment** (`लाइव बोली और तुलाई` / `நேரடி ஏலம் & எடை`)
   2. **Registry & Rates** (`मंडी रजिस्ट्री और दरें` / `மண்டி பதிவேடு & கட்டணம்`)
-- **4 KPI Cards:** Live counts of **Active Lots**, **Auction Locked**, **Safety Flagged**, and **Settled Value (₹)**.
+  3. **Reports & Audit** — daily totals, CSV export and the voice-event audit trail
+- **4 KPI Cards:** **Active Lots**, **Auction / Weighed**, **Needs Review**, and **Settled Payable (₹)**.
 
 #### Voice Feedback Banner
 Whenever you speak or send text, the blue **Voice Banner** appears immediately showing:
 - **Stage Badge:** `STAGE: BOLI`, `STAGE: TULAI`, `STAGE: QUERY`, or `STAGE: UNCLEAR`.
-- **Provider Badge:** `GEMINI`, `WISPR+GEMINI`, or `LOCAL` (showing which engine processed your input).
+- **Provider Badge:** e.g. `local`, `gemini`, `wispr+local`, `wispr+gemini`, `gemini-audio` (which engines handled the input).
 - **Confidence %** and **Heard (`सुना गया:` / `கேட்டது:`)** transcript.
 - **🔊 Voice Reply:** Concise confirmation spoken aloud in Hindi, Tamil, or English via browser speech synthesis.
 
@@ -100,6 +102,9 @@ Look at **Lot #15 • Onion (Pyaz)** in the screenshot above:
 - Because `₹22,000` is outside **±20%** of today's modal band, BoliLedger **refuses to lock it silently**. Instead, it marks the lot **`REVIEW FLAGGED`**, asks `Rate 22000 ya 2200?`, and shows:
   - A 1-tap **`✓ Confirm ₹2200`** button (when a clear suggestion exists), AND
   - An inline input box + **`Save`** button so you can enter *any* exact rate or buyer manually.
+- By voice, confirm **with the value**: `haan 2200` (or `Lot 15 haan 2200` when more than one lot is waiting). A bare `haan` is not accepted for a rate because it would be ambiguous between the two numbers.
+- A flagged lot shows no bill and cannot be finalized until it is confirmed. Rates for crops that are not in the registry are also held for confirmation, because they cannot be checked against a band.
+- If the farmer or crop you say contradicts the lot's gate entry (e.g. *Lot 14, Mahesh…* when lot 14 is Ramesh's), nothing is saved and you are asked to check the lot number.
 
 ---
 
@@ -111,22 +116,22 @@ Once a lot is `AUCTION LOCKED` and weighed (via Stage 2 voice command or the **`
 - **Bucket 2 — Statutory APMC Fee & RDF Cess (0% GST):** Charged to buyer based on your Mandi Fee Settings.
 - **Bucket 3 — *Aadat* Commission + 5% GST (SAC 9986):** Charged to buyer; yard labor (**Hamali + Tulai**) is deducted from the farmer's gross value to produce **Net Farmer Payable**.
 
-Clicking **`✓ Finalize & Generate Kisan Patti`** locks the lot permanently as **`FINALIZED`** and opens the receipt modal:
+Clicking **`Step 4: Finalize & Create Receipt`** locks the lot permanently as **`FINALIZED`** and opens the receipt modal. A finalized lot cannot be edited, re-settled, split or deleted; reopening its receipt shows the stored figures even if fee settings change later:
 
-![Kisan Patti Modal with WhatsApp and Tally Export](docs/screenshots/03_kisan_patti_modal.png)
+![Kisan Patti Modal with WhatsApp and Tally Export](docs/screenshots/03_kisan_patti_modal.jpg)
 
 **Actions inside the Patti Modal:**
 - **Share on WhatsApp:** Opens `wa.me` pre-filled with the formatted Hindi (*किसान पट्टी*) or Tamil (*விவசாயி பட்டி*) receipt.
 - **Export Tally XML:** Downloads a valid **Tally Prime Journal Voucher XML** (`<ENVELOPE><BODY>...<TALLYMESSAGE>`) ready to import into Tally accounting.
-- **Print 58mm Slip:** Opens your browser print dialog for thermal receipt printing.
+- **Print Slip:** Opens your browser print dialog.
 
 ---
 
 ### Screen 4: Registry & Rates Tab (No Hardcoded Data)
 
-Switch to **Registry & Rates** to configure your market's exact rules and live directory in **Supabase PostgreSQL**:
+Switch to **Registry & Rates** to configure your market's exact rules and live directory (stored in SQLite or Supabase PostgreSQL):
 
-![Registry and Rates Tab](docs/screenshots/04_registry_and_rates.png)
+![Registry and Rates Tab](docs/screenshots/04_registry_and_rates.jpg)
 
 1. **Mandi Fee & GST Settings:** Customize your **Mandi Display Name**, **APMC Fee (%)**, **RDF Cess (%)**, **Aadat Commission (%)**, **Hamali / Bag (₹)**, **Tulai / Bag (₹)**, and **Apply 5% GST on Aadat (SAC 9986)**, then click **Save Settings**. Every future settlement uses these live rates.
 2. **Add Farmer, Buyer, or Crop to Live Registry:**
@@ -137,15 +142,17 @@ Switch to **Registry & Rates** to configure your market's exact rules and live d
 
 ---
 
-### Screen 5: Full Tamil (`ta-IN`) Support & Custom Workspace Flow
+### Screen 5: Tamil (`ta-IN`) on a Phone, and Status Queries
 
 BoliLedger adapts the entire interface—navigation tabs, KPI cards, buttons, voice recognition, TTS spoken replies, and *Vivasayi Patti* receipts—when you select **`TA / தமிழ் (Tamil)`** in the bottom-left dropdown:
 
-![Tamil UI Mode](docs/screenshots/05_tamil_ui.png)
+![Tamil UI on a phone](docs/screenshots/05_tamil_mobile.jpg)
 
-And inside a real custom workspace (e.g., `trichy-live`), notice how the **Quick Demo Scenarios** strip and **Reset** button are hidden—leaving a clean production screen where you can also **ask live status questions** (`STAGE: QUERY`) without changing any lot:
+Above: a Tamil Boli with Tamil number words (`நாலாயிரத்து ஐநூறு` → ₹4,500.00) and the buyer resolved from Tamil script, on a 375 px screen.
 
-![Custom Workspace with Query Intent and Settlement](docs/screenshots/06_custom_workspace_settlement_query.png)
+You can also **ask status questions** in any language (`STAGE: QUERY`); they read the ledger without changing any lot. In your own workspaces the **Reset** button is hidden:
+
+![Read-only status query and settlement](docs/screenshots/06_query_and_settlement.jpg)
 
 ---
 
@@ -169,7 +176,7 @@ At the bottom of the screen, you always have:
 | Intent | Language | Example Utterance | What Happens |
 |---|---|---|---|
 | **Stage 1: Boli** | Hinglish | `"Lot 14, Ramesh Patedar, gehu, baais sau chalis rupaye, Gupta Traders"` | Matches `Ramesh Patidar`, `Wheat (Gehu)`, `Gupta Traders`, locks at `₹2,240/Qtl` (`AUCTION LOCKED`). |
-| **Stage 1: Boli** | Tamil | `"லாட் 201, வேல்முருகன், மஞ்சள், ஏழாயிரத்து ஐநூறு ரூபாய், காவேரி டிரேடர்ஸ்"` | Resolves Tamil names & spoken number `7500`, locks Lot #201 (`AUCTION LOCKED`), speaks Tamil confirmation. |
+| **Stage 1: Boli** | Tamil | `"லாட் 201, வேல்முருகன், மஞ்சள், ஏழாயிரத்து ஐநூறு ரூபாய், காவேரி டிரேடர்ஸ்"` | After Velmurugan, turmeric (மஞ்சள்) and Kaveri Traders are in the registry: resolves the Tamil names and `7500`, opens and locks Lot #201, speaks a Tamil confirmation. A new lot number is only accepted together with a registered farmer and crop. |
 | **Safety Gate** | Tanglish / Hinglish | `"Lot 15, Ganesh Jadhav, pyaz, baais hazar rupaye, Mahalaxmi Exports"` | Flags `₹22,000` outside Onion modal band (`REVIEW FLAGGED`) with 1-tap `₹2,200` confirmation + manual fix input. |
 | **Stage 2: Tulai** | Tamil | `"லாட் 201 எடை, 25 மூட்டை, 12 குவிண்டால் 50 கிலோ நிகர"` | Sets 25 bags, 12.5 Qtl, computes 3-bucket APMC/GST math (`TULAI RECONCILED`). |
 | **Stage 2: Tulai** | English / Hinglish | `"Lot 14 weight, 42 bags, 21 quintal 35 kilo net, 2 kilo cut"` | Sets 42 bags, 21.35 Qtl, 2 kg cut (`21.33 Qtl` billable), computes *Kisan Patti*. |
@@ -178,7 +185,7 @@ At the bottom of the screen, you always have:
 
 ### Step D — Manual Edit, Finalize & Export
 - Need to adjust a bag count, weight, or buyer before finalizing? Tap **`✎ Edit`** on any non-finalized lot card to update fields directly.
-- Tap **`✓ Finalize & Generate Kisan Patti`** once weighment is complete to lock the record and export to **WhatsApp**, **Tally Prime XML**, or **58mm thermal print**.
+- Tap **`Step 4: Finalize & Create Receipt`** once weighment is complete to lock the record and share it on **WhatsApp**, export **Tally Prime XML**, or print.
 
 ---
 
@@ -190,9 +197,10 @@ At the bottom of the screen, you always have:
 | [backend/database.py](backend/database.py) | Dual **Supabase PostgreSQL** (`psycopg` v3) + **SQLite** adapter with multi-mandi isolation (`mandi_id`) and live CRUD helpers. |
 | [backend/ai_voice.py](backend/ai_voice.py) | Cloud voice pipeline: optional **Wispr Flow API** STT + **Gemini Flash** multimodal audio/text extraction grounded against the live DB registry, with automatic local fallback. |
 | [backend/nlp_engine.py](backend/nlp_engine.py) | Deterministic Hindi/Hinglish/Tamil/Tanglish number normalizer, Unicode + phonetic fuzzy matcher, intent classifier, and ±20% APMC modal price-band safety gates. |
-| [backend/settlement.py](backend/settlement.py) | 100% deterministic 3-bucket APMC/GST math, Hindi & Tamil WhatsApp *Patti* builder, and Tally Prime XML generator. |
+| [backend/settlement.py](backend/settlement.py) | Deterministic Decimal settlement (paisa, half-up), Hindi/Tamil/Marathi WhatsApp *Patti* builder, and Tally Prime XML generator that refuses unbalanced vouchers. |
+| [backend/config.py](backend/config.py) | `APP_ENV` and the production start-up checks (`APP_SECRET`, CORS). |
 | [frontend/index.html](frontend/index.html), [frontend/app.js](frontend/app.js), [frontend/styles.css](frontend/styles.css) | Single-page mobile-first UI with i18n (`EN`/`HI`/`TA`), `16kHz` WAV recorder, offline `localStorage` queue, and modals. |
-| [tests/test_boliledger.py](tests/test_boliledger.py) | Automated `pytest` suite covering number parsing, settlement math, safety gates, Tamil flows, custom workspaces, `QUERY`/`UNCLEAR` intents, and `PATCH` edits. |
+| [tests/](tests/) | 160 `pytest` tests: hand-computed settlement figures, number parsing, safety gate, immutability, workspace isolation, security configuration, mocked AI validation and the demo script. See [docs/TESTING.md](docs/TESTING.md). |
 | [Dockerfile](Dockerfile), [render.yaml](render.yaml), [requirements.txt](requirements.txt), [.env.example](.env.example) | Production packaging and deployment configuration. |
 
 ---
