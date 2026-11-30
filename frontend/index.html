@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>BoliLedger — Mandi Auction &amp; Settlement</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css?v=6" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="logo-mark" aria-hidden="true">BL</div>
+        <div class="brand-copy">
+          <h1>BoliLedger</h1>
+          <p id="headerSubtitle" class="subtitle">Connecting...</p>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <button id="workspaceBtn" class="btn-outline" type="button" title="Switch or create Mandi workspace">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+          <span id="workspaceLabel">default</span>
+        </button>
+        <button id="offlineToggle" class="status-pill online" type="button" title="Toggle simulated offline mode">
+          <span class="status-dot"></span>
+          <span id="offlineToggleLabel">Online</span>
+        </button>
+        <button id="resetBtn" class="btn-outline" type="button" title="Reset workspace data">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          <span>Reset</span>
+        </button>
+      </div>
+    </div>
+
+    <nav class="tab-bar" aria-label="Primary Navigation">
+      <button class="tab-btn active" data-tab="ledgerTab" id="tabLedgerLabel" type="button">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/></svg>
+        <span>Auction &amp; Weighment</span>
+      </button>
+      <button class="tab-btn" data-tab="registryTab" id="tabRegistryLabel" type="button">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        <span>Registry &amp; Rates</span>
+      </button>
+      <button class="tab-btn" data-tab="reportsTab" id="tabReportsLabel" type="button">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+        <span>Reports &amp; Audit</span>
+      </button>
+    </nav>
+  </header>
+
+  <main class="container">
+    <!-- TAB 1: AUCTION & WEIGHMENT -->
+    <section id="ledgerTab" class="tab-panel">
+      <!-- Workflow Legend -->
+      <div class="workflow-bar" aria-label="Lot lifecycle">
+        <span class="wf-step"><span class="wf-num">1</span> Gate Entry</span>
+        <span class="wf-sep" aria-hidden="true">/</span>
+        <span class="wf-step"><span class="wf-num">2</span> Boli (Auction Bid)</span>
+        <span class="wf-sep" aria-hidden="true">/</span>
+        <span class="wf-step"><span class="wf-num">3</span> Tulai (Weighment)</span>
+        <span class="wf-sep" aria-hidden="true">/</span>
+        <span class="wf-step"><span class="wf-num">4</span> Kisan Patti Settlement</span>
+      </div>
+
+      <!-- KPI Summary -->
+      <section class="kpi-grid">
+        <div class="kpi-card">
+          <span class="kpi-label" data-i18n="kpi_active">Active Lots</span>
+          <strong id="kpiTotal" class="kpi-val">0</strong>
+        </div>
+        <div class="kpi-card accent-blue">
+          <span class="kpi-label" data-i18n="kpi_locked">Auction / Weighed</span>
+          <strong id="kpiLocked" class="kpi-val">0</strong>
+        </div>
+        <div class="kpi-card accent-amber">
+          <span class="kpi-label" data-i18n="kpi_flagged">Needs Review</span>
+          <strong id="kpiFlagged" class="kpi-val">0</strong>
+        </div>
+        <div class="kpi-card accent-green">
+          <span class="kpi-label" data-i18n="kpi_settled">Settled Payable</span>
+          <strong id="kpiValue" class="kpi-val">₹0</strong>
+        </div>
+      </section>
+
+      <!-- Live Voice Transcript & Feedback -->
+      <section id="voiceBanner" class="voice-banner hidden" aria-live="polite">
+        <div class="banner-row">
+          <div class="banner-badges">
+            <span id="stageBadge" class="badge">—</span>
+            <span id="providerBadge" class="provider-tag">—</span>
+          </div>
+          <span id="confBadge" class="conf-tag">—</span>
+        </div>
+        <p class="raw-line"><span class="muted-label" data-i18n="heard">Transcript:</span> <span id="rawTranscript">—</span></p>
+        <p class="tts-line"><span id="ttsFeedback">—</span></p>
+      </section>
+
+      <!-- Offline Queue Notice -->
+      <section id="offlineQueueBar" class="offline-bar hidden">
+        <span>Offline Queue: <strong id="queueCount">0</strong> items saved locally</span>
+        <button id="syncNowBtn" class="small-btn" type="button">Sync Now</button>
+      </section>
+
+      <!-- Lots Toolbar & Filter -->
+      <section class="lots-section">
+        <div class="section-header">
+          <div>
+            <h2 data-i18n="lots_heading">Mandi Lots</h2>
+            <p class="hint" data-i18n="lots_hint">Voice-captured bids, weighments, and deterministic APMC settlement</p>
+          </div>
+          <div class="header-controls">
+            <input id="lotSearchInput" class="search-input" type="search" placeholder="Filter by lot, farmer, crop, buyer..." />
+            <select id="lotStateFilter" class="filter-select" aria-label="Filter by lot status">
+              <option value="ALL">All Statuses</option>
+              <option value="GATE_ENTRY">Gate Entry</option>
+              <option value="AUCTION_LOCKED">Auction Locked</option>
+              <option value="REVIEW_FLAGGED">Needs Review</option>
+              <option value="TULAI_RECONCILED">Tulai Reconciled</option>
+              <option value="FINALIZED">Finalized</option>
+            </select>
+            <button id="newLotBtn" class="btn-primary" type="button">+ <span data-i18n="new_lot">New Lot</span></button>
+          </div>
+        </div>
+        <div id="lotsGrid" class="lots-grid"></div>
+      </section>
+    </section>
+
+    <!-- TAB 2: REGISTRY & RATES -->
+    <section id="registryTab" class="tab-panel hidden">
+      <div class="panel-card">
+        <div class="panel-head">
+          <h3>Mandi Fee &amp; GST Configuration</h3>
+          <span id="dbBackendBadge" class="provider-tag">—</span>
+        </div>
+        <form id="settingsForm" class="form-grid">
+          <label>Mandi Display Name <input id="setDisplayName" type="text" required /></label>
+          <label>APMC Fee (%) <input id="setApmcPct" type="number" step="0.1" min="0" required /></label>
+          <label>RDF Cess (%) <input id="setRdfPct" type="number" step="0.1" min="0" required /></label>
+          <label>Aadat Commission (%) <input id="setAadatPct" type="number" step="0.1" min="0" required /></label>
+          <label>Hamali / Bag (₹) <input id="setHamali" type="number" step="0.5" min="0" required /></label>
+          <label>Tulai / Bag (₹) <input id="setTulai" type="number" step="0.5" min="0" required /></label>
+          <label class="checkbox-row"><input id="setGstAadat" type="checkbox" /> Apply 5% GST on Aadat (SAC 9986)</label>
+          <label>Set or Change Workspace PIN <input id="setPin" type="password" inputmode="numeric" placeholder="Leave blank to keep existing" /></label>
+          <label class="checkbox-row"><input id="clearPin" type="checkbox" /> Remove PIN lock from this workspace</label>
+          <div class="form-actions">
+            <button type="submit" class="btn-primary">Save Configuration</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-head">
+          <h3>Add Registry Entry</h3>
+        </div>
+        <form id="registryForm" class="form-grid">
+          <label>Entity Type
+            <select id="regType">
+              <option value="FARMER">Farmer</option>
+              <option value="BUYER">Buyer</option>
+              <option value="CROP">Crop</option>
+            </select>
+          </label>
+          <label>Canonical Name <input id="regName" type="text" placeholder="Full name" required /></label>
+          <label>Hindi / Marathi Name <input id="regHindi" type="text" placeholder="Optional regional script" /></label>
+          <label>Tamil Name <input id="regTamil" type="text" placeholder="Optional Tamil script" /></label>
+          <label>Spoken Aliases (comma-separated) <input id="regAliases" type="text" placeholder="Phonetic variants" /></label>
+          <label>Phone <input id="regPhone" type="text" placeholder="10-digit mobile number" /></label>
+          <label id="modalMinWrap" class="hidden">Modal Min (₹/Qtl) <input id="regModalMin" type="number" step="10" min="0" placeholder="Minimum expected rate" /></label>
+          <label id="modalMaxWrap" class="hidden">Modal Max (₹/Qtl) <input id="regModalMax" type="number" step="10" min="0" placeholder="Maximum expected rate" /></label>
+          <div class="form-actions">
+            <button type="submit" class="btn-secondary">Add Entry</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="registry-columns">
+        <div class="panel-card">
+          <h4>Farmers (<span id="countFarmers">0</span>)</h4>
+          <ul id="listFarmers" class="reg-list"></ul>
+        </div>
+        <div class="panel-card">
+          <h4>Buyers (<span id="countBuyers">0</span>)</h4>
+          <ul id="listBuyers" class="reg-list"></ul>
+        </div>
+        <div class="panel-card">
+          <h4>Crops &amp; Modal Bands (<span id="countCrops">0</span>)</h4>
+          <ul id="listCrops" class="reg-list"></ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: REPORTS & AUDIT -->
+    <section id="reportsTab" class="tab-panel hidden">
+      <div class="panel-card">
+        <div class="panel-head">
+          <h3>Daily Mandi Summary &amp; Export</h3>
+          <a id="csvExportLink" href="#" class="btn-secondary">Export Daily CSV</a>
+        </div>
+        <div class="kpi-grid" id="reportSummaryGrid">
+          <div class="kpi-card"><span class="kpi-label">Total Lots</span><strong id="repLots" class="kpi-val">0</strong></div>
+          <div class="kpi-card accent-green"><span class="kpi-label">Finalized</span><strong id="repFinalized" class="kpi-val">0</strong></div>
+          <div class="kpi-card accent-blue"><span class="kpi-label">APMC + RDF</span><strong id="repApmc" class="kpi-val">₹0</strong></div>
+          <div class="kpi-card accent-amber"><span class="kpi-label">Aadat + GST</span><strong id="repAadat" class="kpi-val">₹0</strong></div>
+        </div>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-head">
+          <h3>Voice Event Audit Trail</h3>
+          <button id="refreshAuditBtn" class="btn-subtle" type="button">Refresh</button>
+        </div>
+        <ul id="auditList" class="reg-list audit-list"></ul>
+      </div>
+    </section>
+  </main>
+
+  <!-- Fixed Bottom Voice Command Dock -->
+  <footer class="ptt-dock">
+    <div id="syntaxPopover" class="syntax-popover hidden">
+      <strong>Voice Command Format:</strong>
+      <span><b>Boli:</b> Lot &lt;no&gt;, &lt;crop&gt;, &lt;rate&gt;, &lt;buyer&gt;</span>
+      <span><b>Tulai:</b> Lot &lt;no&gt;, &lt;bags&gt; bags, &lt;weight&gt; quintal</span>
+      <span><b>Confirm:</b> Yes &lt;rate&gt;</span>
+      <span><b>Query:</b> Lot &lt;no&gt; status</span>
+    </div>
+
+    <div id="liveTranscriptBar" class="live-transcript hidden">
+      <div class="eq-bars" aria-hidden="true">
+        <span></span><span></span><span></span><span></span>
+      </div>
+      <span id="interimText">Listening...</span>
+    </div>
+
+    <div class="ptt-inner">
+      <div class="ptt-controls">
+        <select id="langSelect" class="lang-select" title="Recognition and UI language">
+          <option value="hi-IN" selected>HI / Hinglish</option>
+          <option value="ta-IN">TA / தமிழ்</option>
+          <option value="mr-IN">MR / मराठी</option>
+          <option value="en-IN">EN (India)</option>
+        </select>
+        <input id="manualVoiceInput" type="text" placeholder="Type or dictate a command (e.g. Lot number, crop, rate, buyer)..." />
+        <button id="syntaxToggleBtn" class="btn-dock-ghost" type="button" title="Show voice command format">Format</button>
+        <button id="sendTextBtn" class="send-btn" type="button">Submit</button>
+        <button id="pttBtn" class="ptt-btn" type="button">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+          <span id="pttLabel">Speak</span>
+        </button>
+      </div>
+      <p id="micStatusNote" class="mic-note hidden"></p>
+    </div>
+  </footer>
+
+  <!-- Kisan Patti Modal -->
+  <div id="pattiModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Kisan Patti Receipt</h3>
+        <button id="closeModal" class="close-btn" type="button" aria-label="Close">×</button>
+      </div>
+      <pre id="pattiContent" class="patti-box"></pre>
+      <div class="modal-actions">
+        <a id="whatsappLink" href="#" target="_blank" class="btn-primary">Share on WhatsApp</a>
+        <a id="tallyLink" href="#" class="btn-secondary">Export Tally XML</a>
+        <button id="printPattiBtn" class="btn-subtle" type="button">Print Slip</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- New Gate-Entry Lot Modal -->
+  <div id="newLotModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>New Gate-Entry Lot</h3>
+        <button id="closeNewLotModal" class="close-btn" type="button" aria-label="Close">×</button>
+      </div>
+      <form id="newLotForm" class="form-grid single">
+        <label>Lot Number (optional) <input id="lotNumInput" type="number" min="1" placeholder="Auto-assigned if blank" /></label>
+        <label>Farmer <input id="lotFarmerInput" list="farmerOptions" required placeholder="Select or enter farmer name" /></label>
+        <datalist id="farmerOptions"></datalist>
+        <label>Crop <input id="lotCropInput" list="cropOptions" required placeholder="Select or enter crop name" /></label>
+        <datalist id="cropOptions"></datalist>
+        <label>Bags <input id="lotBagsInput" type="number" min="0" required placeholder="Number of bags" /></label>
+        <div class="form-actions">
+          <button type="submit" class="btn-primary">Create Lot</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Edit Lot Modal -->
+  <div id="editLotModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Edit Lot #<span id="editLotTitleNum"></span></h3>
+        <button id="closeEditLotModal" class="close-btn" type="button" aria-label="Close">×</button>
+      </div>
+      <form id="editLotForm" class="form-grid">
+        <input id="editLotId" type="hidden" />
+        <label>Farmer <input id="editFarmer" list="farmerOptions" required /></label>
+        <label>Crop <input id="editCrop" list="cropOptions" required /></label>
+        <label>Buyer <input id="editBuyer" list="buyerOptions" placeholder="Pending auction" /></label>
+        <datalist id="buyerOptions"></datalist>
+        <label>Rate (₹ / Qtl) <input id="editRate" type="number" step="1" min="0" /></label>
+        <label>Bags <input id="editBags" type="number" step="1" min="0" /></label>
+        <label>Net Weight (Qtl) <input id="editWeight" type="number" step="0.01" min="0" /></label>
+        <label>Cut Deduction (Kg) <input id="editCut" type="number" step="0.5" min="0" /></label>
+        <div class="form-actions">
+          <button type="submit" class="btn-primary">Save Changes</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Split Lot Modal -->
+  <div id="splitLotModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Split Lot #<span id="splitLotTitleNum"></span></h3>
+        <button id="closeSplitLotModal" class="close-btn" type="button" aria-label="Close">×</button>
+      </div>
+      <form id="splitLotForm" class="form-grid single">
+        <input id="splitLotId" type="hidden" />
+        <label>Bags to move to new sub-lot <input id="splitBagsInput" type="number" min="1" required placeholder="Enter bag count" /></label>
+        <label>New Lot Number (optional) <input id="splitNewLotId" type="number" min="1" placeholder="Auto-assigned if blank" /></label>
+        <div class="form-actions">
+          <button type="submit" class="btn-secondary">Split Lot</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- PIN Unlock Modal -->
+  <div id="pinUnlockModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Unlock Workspace</h3>
+        <button id="closePinModal" class="close-btn" type="button" aria-label="Close">×</button>
+      </div>
+      <p class="ws-intro">Workspace <strong id="pinTargetMandi"></strong> requires a PIN to view or modify records.</p>
+      <form id="pinUnlockForm" class="form-grid single">
+        <label>PIN <input id="unlockPinInput" type="password" inputmode="numeric" required placeholder="Enter workspace PIN" /></label>
+        <p id="pinErrorMsg" class="mic-note hidden"></p>
+        <div class="form-actions">
+          <button type="submit" class="btn-primary">Unlock</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Switch / Create Mandi Workspace Modal -->
+  <div id="workspaceModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Mandi Workspaces</h3>
+        <button id="closeWorkspaceModal" class="close-btn" type="button" aria-label="Close">×</button>
+      </div>
+      <p class="ws-intro">Each workspace maintains an isolated ledger, party registry, and fee schedule.</p>
+      <div class="ws-existing">
+        <p class="ws-label">Available Workspaces</p>
+        <div id="workspaceChips" class="chip-row"></div>
+      </div>
+      <form id="workspaceForm" class="form-grid single">
+        <label>Workspace ID (URL-safe slug) <input id="wsIdInput" type="text" required placeholder="lowercase-slug" /></label>
+        <label>Display Name <input id="wsNameInput" type="text" placeholder="Market display name" /></label>
+        <label>Workspace PIN (optional) <input id="wsPinInput" type="password" inputmode="numeric" placeholder="Leave blank for open access" /></label>
+        <label class="checkbox-row"><input id="wsSampleCheck" type="checkbox" /> Initialize with starter registry and lots</label>
+        <div class="form-actions">
+          <button type="submit" class="btn-secondary">Open / Create Workspace</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=6"></script>
+</body>
+</html>

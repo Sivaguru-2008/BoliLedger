@@ -1,0 +1,29 @@
+services:
+  boliledger:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: boliledger-app
+    ports:
+      - "8000:8000"
+    environment:
+      PORT: "8000"
+      SQLITE_PATH: /app/data/boliledger.db
+      DATABASE_URL: ${DATABASE_URL:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      WISPR_API_KEY: ${WISPR_API_KEY:-}
+      SARVAM_API_KEY: ${SARVAM_API_KEY:-}
+      APP_SECRET: ${APP_SECRET:-boliledger-dev-secret-change-me}
+      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+    volumes:
+      - boliledger_data:/app/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  boliledger_data:
