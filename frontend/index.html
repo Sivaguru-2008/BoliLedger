@@ -2,12 +2,12 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>BoliLedger — Mandi Auction &amp; Settlement</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=6" />
+  <link rel="stylesheet" href="/static/styles.css?v=7" />
 </head>
 <body>
   <header class="topbar">
@@ -51,6 +51,8 @@
       </button>
     </nav>
   </header>
+
+  <div id="noticeBar" class="notice hidden" role="status" aria-live="assertive"></div>
 
   <main class="container">
     <!-- TAB 1: AUCTION & WEIGHMENT -->
@@ -174,7 +176,7 @@
           <label>Loading Fee / Bag (Hamali ₹) <input id="setHamali" type="number" step="0.5" min="0" required /></label>
           <label>Weighing Fee / Bag (Tulai ₹) <input id="setTulai" type="number" step="0.5" min="0" required /></label>
           <label class="checkbox-row"><input id="setGstAadat" type="checkbox" /> Apply 5% GST on Agent Commission (SAC 9986)</label>
-          <label>Set or Change Workspace PIN <input id="setPin" type="password" inputmode="numeric" placeholder="Leave blank to keep existing" /></label>
+          <label>Set or Change Workspace PIN <input id="setPin" type="password" inputmode="numeric" pattern="[0-9]{4,12}" placeholder="4–12 digits; blank keeps existing" /></label>
           <label class="checkbox-row"><input id="clearPin" type="checkbox" /> Remove PIN lock from this workspace</label>
           <div class="form-actions">
             <button type="submit" class="btn-primary">Save Configuration</button>
@@ -254,7 +256,7 @@
       <strong>Voice Command Format:</strong>
       <span><b>Boli:</b> Lot &lt;no&gt;, &lt;crop&gt;, &lt;rate&gt;, &lt;buyer&gt;</span>
       <span><b>Tulai:</b> Lot &lt;no&gt;, &lt;bags&gt; bags, &lt;weight&gt; quintal</span>
-      <span><b>Confirm:</b> Yes &lt;rate&gt;</span>
+      <span><b>Confirm:</b> Yes &lt;rate&gt; (add "Lot &lt;no&gt;" if several lots need review)</span>
       <span><b>Query:</b> Lot &lt;no&gt; status</span>
     </div>
 
@@ -267,14 +269,14 @@
 
     <div class="ptt-inner">
       <div class="ptt-controls">
-        <select id="langSelect" class="lang-select" title="Recognition and UI language">
+        <select id="langSelect" class="lang-select" title="Recognition and UI language" aria-label="Language">
           <option value="hi-IN" selected>HI / Hinglish</option>
           <option value="ta-IN">TA / தமிழ்</option>
           <option value="mr-IN">MR / मराठी</option>
           <option value="en-IN">EN (India)</option>
         </select>
-        <input id="manualVoiceInput" type="text" placeholder="Type or dictate a command (e.g. Lot number, crop, rate, buyer)..." />
-        <button id="syntaxToggleBtn" class="btn-dock-ghost" type="button" title="Show voice command examples">How to Speak</button>
+        <input id="manualVoiceInput" type="text" aria-label="Voice command text" maxlength="1000" placeholder="Type or dictate a command (e.g. Lot number, crop, rate, buyer)..." />
+        <button id="syntaxToggleBtn" class="btn-dock-ghost" type="button" title="Show voice command examples" aria-expanded="false" aria-controls="syntaxPopover">How to Speak</button>
         <button id="sendTextBtn" class="send-btn" type="button">Submit</button>
         <button id="pttBtn" class="ptt-btn" type="button">
           <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
@@ -286,7 +288,7 @@
   </footer>
 
   <!-- Kisan Patti Modal -->
-  <div id="pattiModal" class="modal hidden" role="dialog" aria-modal="true">
+  <div id="pattiModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Farmer receipt">
     <div class="modal-card">
       <div class="modal-head">
         <h3>Kisan Patti Receipt</h3>
@@ -302,7 +304,7 @@
   </div>
 
   <!-- New Gate-Entry Lot Modal -->
-  <div id="newLotModal" class="modal hidden" role="dialog" aria-modal="true">
+  <div id="newLotModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="New gate-entry lot">
     <div class="modal-card">
       <div class="modal-head">
         <h3>New Gate-Entry Lot</h3>
@@ -323,7 +325,7 @@
   </div>
 
   <!-- Edit Lot Modal -->
-  <div id="editLotModal" class="modal hidden" role="dialog" aria-modal="true">
+  <div id="editLotModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Edit lot">
     <div class="modal-card">
       <div class="modal-head">
         <h3>Edit Lot #<span id="editLotTitleNum"></span></h3>
@@ -347,7 +349,7 @@
   </div>
 
   <!-- Split Lot Modal -->
-  <div id="splitLotModal" class="modal hidden" role="dialog" aria-modal="true">
+  <div id="splitLotModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Split lot">
     <div class="modal-card">
       <div class="modal-head">
         <h3>Split Lot #<span id="splitLotTitleNum"></span></h3>
@@ -365,7 +367,7 @@
   </div>
 
   <!-- PIN Unlock Modal -->
-  <div id="pinUnlockModal" class="modal hidden" role="dialog" aria-modal="true">
+  <div id="pinUnlockModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Unlock workspace">
     <div class="modal-card">
       <div class="modal-head">
         <h3>Unlock Workspace</h3>
@@ -383,7 +385,7 @@
   </div>
 
   <!-- Switch / Create Mandi Workspace Modal -->
-  <div id="workspaceModal" class="modal hidden" role="dialog" aria-modal="true">
+  <div id="workspaceModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Mandi workspaces">
     <div class="modal-card">
       <div class="modal-head">
         <h3>Mandi Workspaces</h3>
@@ -397,7 +399,7 @@
       <form id="workspaceForm" class="form-grid single">
         <label>Workspace ID (URL-safe slug) <input id="wsIdInput" type="text" required placeholder="lowercase-slug" /></label>
         <label>Display Name <input id="wsNameInput" type="text" placeholder="Market display name" /></label>
-        <label>Workspace PIN (optional) <input id="wsPinInput" type="password" inputmode="numeric" placeholder="Leave blank for open access" /></label>
+        <label>Workspace PIN (4–12 digits) <input id="wsPinInput" type="password" inputmode="numeric" pattern="[0-9]{4,12}" placeholder="Optional for local demos; required in production" /></label>
         <label class="checkbox-row"><input id="wsSampleCheck" type="checkbox" /> Initialize with starter registry and lots</label>
         <div class="form-actions">
           <button type="submit" class="btn-secondary">Open / Create Workspace</button>
@@ -406,6 +408,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=6"></script>
+  <script src="/static/app.js?v=7"></script>
 </body>
 </html>

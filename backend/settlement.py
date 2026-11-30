@@ -1,6 +1,31 @@
 from datetime import datetime
-from typing import Dict, Any
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import Any, Dict, Optional
 from xml.sax.saxutils import escape
+
+PAISE = Decimal("0.01")
+WEIGHT_PLACES = Decimal("0.001")  # 1/1000 quintal = 0.1 kg
+GST_RATE_ON_AADAT = Decimal("0.05")
+
+
+class SettlementInputError(ValueError):
+    """Raised when settlement inputs are not physically or financially valid."""
+
+
+def _dec(value: Any, name: str) -> Decimal:
+    try:
+        d = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        raise SettlementInputError(f"{name} must be a number") from None
+    if not d.is_finite():
+        raise SettlementInputError(f"{name} must be a finite number")
+    if d < 0:
+        raise SettlementInputError(f"{name} cannot be negative")
+    return d
+
+
+def _money(d: Decimal) -> Decimal:
+    return d.quantize(PAISE, rounding=ROUND_HALF_UP)
 
 
 def compute_settlement(
@@ -16,63 +41,105 @@ def compute_settlement(
     apply_gst_on_aadat: bool = True,
 ) -> Dict[str, Any]:
     """
-    100% Deterministic 3-Bucket APMC & GST Settlement Engine.
-    - Bucket 1: Raw Agricultural Produce -> 0% GST (Notification 12/2017-CT Rate)
-    - Bucket 2: APMC Market Fee & RDF -> 0% GST (Section 7(2)(b) CGST Act)
-    - Bucket 3: Arhtiya Commission (Aadat) -> 5% GST under SAC 9986 (if turnover > Rs 20L)
+    Deterministic settlement for one lot.
+
+    - Billable weight = net weight - cut (kg / 100), kept to 0.001 quintal.
+    - Gross produce value = billable weight x rate; raw produce carries 0 % GST.
+    - APMC market fee and RDF cess are percentages of gross, charged to the buyer (non-GST).
+    - Aadat (commission) is a percentage of gross, charged to the buyer; 5 % GST on it
+      when ``apply_gst_on_aadat`` is set.
+    - Hamali and tulai are per-bag charges deducted from the farmer.
+
+    Arithmetic is done in Decimal. Every line item is rounded to the paisa with
+    ROUND_HALF_UP and totals are sums of the rounded line items, so the receipt,
+    the stored record and the Tally voucher always add up exactly.
+
+    Raises SettlementInputError for negative inputs or a cut larger than the net weight.
     """
-    billable_weight_qtl = max(0.0, round(net_weight_qtl - (deduction_kg / 100.0), 3))
-    gross_produce_value = round(billable_weight_qtl * rate_per_qtl, 2)
+    net_qtl = _dec(net_weight_qtl, "net_weight_qtl")
+    cut_kg = _dec(deduction_kg, "deduction_kg")
+    rate = _dec(rate_per_qtl, "rate_per_qtl")
+    bag_count = _dec(bags, "bags")
+    if bag_count != bag_count.to_integral_value():
+        raise SettlementInputError("bags must be a whole number")
+    apmc_pct = _dec(apmc_fee_pct, "apmc_fee_pct")
+    rdf_pct = _dec(rdf_cess_pct, "rdf_cess_pct")
+    aadat_rate = _dec(aadat_pct, "aadat_pct")
+    hamali = _dec(hamali_per_bag, "hamali_per_bag")
+    tulai = _dec(tulai_per_bag, "tulai_per_bag")
+    for name, pct in (("apmc_fee_pct", apmc_pct), ("rdf_cess_pct", rdf_pct), ("aadat_pct", aadat_rate)):
+        if pct > 100:
+            raise SettlementInputError(f"{name} cannot exceed 100")
 
-    # Bucket 2: Statutory APMC Levies (Non-GST)
-    apmc_market_fee = round(gross_produce_value * (apmc_fee_pct / 100.0), 2)
-    rdf_cess = round(gross_produce_value * (rdf_cess_pct / 100.0), 2)
+    cut_qtl = cut_kg / Decimal(100)
+    if cut_qtl > net_qtl:
+        raise SettlementInputError("deduction_kg cannot exceed the net weight")
 
-    # Bucket 3: Commission (SAC 9986)
-    aadat_commission = round(gross_produce_value * (aadat_pct / 100.0), 2)
-    gst_on_aadat = round(aadat_commission * 0.05, 2) if apply_gst_on_aadat else 0.0
+    billable = (net_qtl - cut_qtl).quantize(WEIGHT_PLACES, rounding=ROUND_HALF_UP)
+    gross = _money(billable * rate)
 
-    # Yard labor deductions (Farmer side)
-    hamali_charge = round(bags * hamali_per_bag, 2)
-    tulai_charge = round(bags * tulai_per_bag, 2)
-    total_farmer_deductions = round(hamali_charge + tulai_charge, 2)
+    apmc_fee = _money(gross * apmc_pct / 100)
+    rdf_cess = _money(gross * rdf_pct / 100)
+    aadat = _money(gross * aadat_rate / 100)
+    gst_on_aadat = _money(aadat * GST_RATE_ON_AADAT) if apply_gst_on_aadat else Decimal("0.00")
 
-    net_farmer_payable = round(gross_produce_value - total_farmer_deductions, 2)
-    net_buyer_receivable = round(
-        gross_produce_value + apmc_market_fee + rdf_cess + aadat_commission + gst_on_aadat, 2
-    )
+    hamali_charge = _money(bag_count * hamali)
+    tulai_charge = _money(bag_count * tulai)
+    farmer_deductions = hamali_charge + tulai_charge
+
+    net_farmer = gross - farmer_deductions
+    buyer_total = gross + apmc_fee + rdf_cess + aadat + gst_on_aadat
 
     return {
-        "billable_weight_qtl": billable_weight_qtl,
-        "gross_produce_value_exempt": gross_produce_value,
+        "billable_weight_qtl": float(billable),
+        "gross_produce_value_exempt": float(gross),
         "produce_gst_rate": "0% (Exempt - Notif. 12/2017-CT)",
-        "apmc_market_fee_non_gst": apmc_market_fee,
-        "rdf_cess_non_gst": rdf_cess,
-        "aadat_commission": aadat_commission,
-        "gst_on_aadat_sac9986": gst_on_aadat,
-        "hamali_charge": hamali_charge,
-        "tulai_charge": tulai_charge,
-        "total_farmer_deductions": total_farmer_deductions,
-        "net_farmer_payable": net_farmer_payable,
-        "net_buyer_receivable": net_buyer_receivable,
+        "apmc_market_fee_non_gst": float(apmc_fee),
+        "rdf_cess_non_gst": float(rdf_cess),
+        "aadat_commission": float(aadat),
+        "gst_on_aadat_sac9986": float(gst_on_aadat),
+        "hamali_charge": float(hamali_charge),
+        "tulai_charge": float(tulai_charge),
+        "total_farmer_deductions": float(farmer_deductions),
+        "net_farmer_payable": float(net_farmer),
+        "net_buyer_receivable": float(buyer_total),
     }
+
+
+def _voucher_date(lot: Dict[str, Any]) -> str:
+    """Voucher date is the settlement date, not the export date.
+
+    Finalized lots are immutable, so ``updated_at`` of a FINALIZED lot is its finalization time.
+    """
+    stamp: Optional[str] = lot.get("updated_at")
+    if stamp:
+        try:
+            return datetime.fromisoformat(str(stamp)).strftime("%Y%m%d")
+        except ValueError:
+            pass
+    return datetime.now().strftime("%Y%m%d")
 
 
 def generate_tally_xml(lot: Dict[str, Any]) -> str:
     """Generate a valid Tally Prime Import Voucher XML for the finalized mandi lot."""
     s = lot.get("settlement", {})
-    date_str = datetime.now().strftime("%Y%m%d")
+    date_str = _voucher_date(lot)
     buyer = escape(lot.get("buyer_name", "Mandi Buyer"))
     farmer = escape(lot.get("farmer_name", "Mandi Farmer"))
     crop = escape(lot.get("crop_name", "Agri Produce"))
     lot_id = lot.get("lot_id", 0)
 
-    buyer_total = s.get("net_buyer_receivable", 0.0)
-    farmer_net = s.get("net_farmer_payable", 0.0)
-    apmc_fee = s.get("apmc_market_fee_non_gst", 0.0) + s.get("rdf_cess_non_gst", 0.0)
-    aadat = s.get("aadat_commission", 0.0)
-    gst_aadat = s.get("gst_on_aadat_sac9986", 0.0)
-    labor = s.get("total_farmer_deductions", 0.0)
+    def amt(key: str) -> Decimal:
+        return _money(Decimal(str(s.get(key, 0) or 0)))
+
+    buyer_total = amt("net_buyer_receivable")
+    farmer_net = amt("net_farmer_payable")
+    apmc_fee = amt("apmc_market_fee_non_gst") + amt("rdf_cess_non_gst")
+    aadat = amt("aadat_commission")
+    gst_aadat = amt("gst_on_aadat_sac9986")
+    labor = amt("total_farmer_deductions")
+    if buyer_total != farmer_net + apmc_fee + aadat + gst_aadat + labor:
+        raise ValueError(f"Tally voucher for lot {lot_id} does not balance; refusing to export.")
 
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <ENVELOPE>
@@ -88,7 +155,7 @@ def generate_tally_xml(lot: Dict[str, Any]) -> str:
         <TALLYMESSAGE xmlns:UDF="TallyUDF">
           <VOUCHER VCHTYPE="Journal" ACTION="Create">
             <DATE>{date_str}</DATE>
-            <NARRATION>BoliLedger Lot #{lot_id} | {crop} | {lot.get('bags', 0)} Bags | {s.get('billable_weight_qtl', 0)} Qtl @ Rs.{lot.get('rate_per_qtl', 0)}/Qtl</NARRATION>
+            <NARRATION>BoliLedger Lot #{lot_id} | {crop} | {lot.get('bags', 0)} Bags | {s.get('billable_weight_qtl', 0)} Qtl @ Rs.{float(lot.get('rate_per_qtl', 0)):.2f}/Qtl</NARRATION>
             <ALLLEDGERENTRIES.LIST>
               <LEDGERNAME>{buyer} (Buyer A/c)</LEDGERNAME>
               <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
@@ -139,7 +206,7 @@ def build_whatsapp_patti_text(lot: Dict[str, Any], lang: str = "hi-IN") -> str:
             f"விலை (Rate): ₹{lot['rate_per_qtl']:,.2f} / குவிண்டால்\n"
             f"நிகர எடை (Billable Weight): {s.get('billable_weight_qtl', 0)} குவிண்டால் ({lot['bags']} மூட்டை)\n"
             f"மொத்த மதிப்பு (Gross, 0% GST): ₹{s.get('gross_produce_value_exempt', 0):,.2f}\n"
-            f"கூலி + எடை கழிவு: -₹{s.get('total_farmer_deductions', 0):,.2f}\n"
+            f"கூலி + எடை கட்டணம் (Hamali + Tulai): -₹{s.get('total_farmer_deductions', 0):,.2f}\n"
             f"-----------------------------\n"
             f"✅ *நிகர விவசாயி தொகை (Net Farmer Payable): ₹{s.get('net_farmer_payable', 0):,.2f}*"
         )

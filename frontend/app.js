@@ -170,29 +170,119 @@ function setWorkspaceToken(mandiId, token) {
   else localStorage.removeItem(`boliledger_token_${mandiId}`);
 }
 
-function apiUrl(path, includeToken = false) {
+function apiUrl(path, mandiId = currentMandiId) {
   const sep = path.includes("?") ? "&" : "?";
-  let url = `${path}${sep}mandi_id=${encodeURIComponent(currentMandiId)}`;
-  if (includeToken) {
-    const tok = getWorkspaceToken();
-    if (tok) url += `&token=${encodeURIComponent(tok)}`;
-  }
-  return url;
+  return `${path}${sep}mandi_id=${encodeURIComponent(mandiId)}`;
 }
 
-async function apiFetch(path, options = {}) {
+class ApiError extends Error {
+  constructor(message, status) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function errorDetail(body, fallback) {
+  if (!body || !body.detail) return fallback;
+  if (typeof body.detail === "string") return body.detail;
+  if (Array.isArray(body.detail) && body.detail[0] && body.detail[0].msg) {
+    const loc = (body.detail[0].loc || []).slice(-1)[0];
+    return loc ? `${loc}: ${body.detail[0].msg}` : body.detail[0].msg;
+  }
+  return fallback;
+}
+
+// The workspace token travels only in a header, never in a URL.
+async function apiFetch(path, options = {}, mandiId = currentMandiId) {
   const headers = new Headers(options.headers || {});
-  const tok = getWorkspaceToken();
+  const tok = getWorkspaceToken(mandiId);
   if (tok) headers.set("X-Mandi-Token", tok);
-  const res = await fetch(apiUrl(path), { ...options, headers });
-  if (res.status === 401) {
+  const res = await fetch(apiUrl(path, mandiId), { ...options, headers });
+  if (res.status === 401 && mandiId === currentMandiId) {
     document.getElementById("pinTargetMandi").textContent = currentMandiId;
     pinErrorMsg.classList.add("hidden");
-    pinUnlockModal.classList.remove("hidden");
-    throw new Error("Workspace PIN required");
+    openModal(pinUnlockModal);
+    throw new ApiError("Workspace PIN required", 401);
   }
   return res;
 }
+
+// apiFetch + JSON body + uniform error handling. Throws ApiError with the server's message.
+async function apiJson(path, options = {}, mandiId = currentMandiId) {
+  const res = await apiFetch(path, options, mandiId);
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new ApiError(errorDetail(body, `Request failed (${res.status})`), res.status);
+  return body;
+}
+
+const noticeBar = document.getElementById("noticeBar");
+let noticeTimer = null;
+function showNotice(message, kind = "error") {
+  if (!noticeBar) return;
+  noticeBar.textContent = message;
+  noticeBar.className = `notice notice-${kind}`;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => noticeBar.classList.add("hidden"), kind === "error" ? 8000 : 4000);
+}
+
+function reportError(err) {
+  if (err && err.status === 401) return; // PIN dialog already shown
+  const offline = err instanceof TypeError; // fetch() network failure
+  showNotice(offline ? "Server not reachable. Check the connection and try again." : (err && err.message) || "Something went wrong.");
+}
+
+// Disable a control while its request runs, so a double tap cannot submit twice.
+async function withBusy(el, fn) {
+  if (el && el.disabled) return;
+  if (el) { el.disabled = true; el.setAttribute("aria-busy", "true"); }
+  try {
+    return await fn();
+  } catch (err) {
+    reportError(err);
+  } finally {
+    if (el) { el.disabled = false; el.removeAttribute("aria-busy"); }
+  }
+}
+
+function formatINR(value) {
+  return "₹" + Number(value || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+async function downloadFile(path, fallbackName) {
+  const res = await apiFetch(path);
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new ApiError(errorDetail(body, `Download failed (${res.status})`), res.status);
+  }
+  const blob = await res.blob();
+  const match = /filename=([^;]+)/.exec(res.headers.get("Content-Disposition") || "");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = match ? match[1].trim() : fallbackName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+let lastFocused = null;
+function openModal(modal) {
+  lastFocused = document.activeElement;
+  modal.classList.remove("hidden");
+  const first = modal.querySelector("input:not([type=hidden]), select, button:not(.close-btn), a[href]");
+  if (first) first.focus();
+}
+
+function closeModalEl(modal) {
+  modal.classList.add("hidden");
+  if (lastFocused && lastFocused.focus) lastFocused.focus();
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  const open = [...document.querySelectorAll(".modal:not(.hidden)")].pop();
+  if (open) closeModalEl(open);
+});
 
 function applyLanguageUI() {
   const code = langSelect.value.startsWith("ta")
@@ -218,10 +308,10 @@ async function speakText(text, lang = "hi-IN") {
   if (!text) return;
   if (appState.sarvam_enabled && !simulatedOffline) {
     try {
-      const r = await fetch("/api/tts", {
+      const r = await apiFetch("/api/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text, lang }),
+        body: JSON.stringify({ text, lang, mandi_id: currentMandiId }),
       });
       if (r.ok) {
         const d = await r.json();
@@ -292,12 +382,12 @@ async function listOfflineAudio() {
   }
 }
 
-async function clearOfflineAudio() {
+async function deleteOfflineAudio(id) {
   try {
     const db = await openAudioDB();
     await new Promise((resolve) => {
       const tx = db.transaction("offline_audio", "readwrite");
-      tx.objectStore("offline_audio").clear();
+      tx.objectStore("offline_audio").delete(id);
       tx.oncomplete = () => { db.close(); resolve(); };
       tx.onerror = () => { db.close(); resolve(); };
     });
@@ -321,19 +411,41 @@ async function updateOfflineUI() {
 }
 
 async function fetchWorkspace() {
-  const res = await fetch(apiUrl("/api/workspace"), {
-    headers: getWorkspaceToken() ? { "X-Mandi-Token": getWorkspaceToken() } : {},
-  });
+  let res;
+  try {
+    res = await fetch(apiUrl("/api/workspace"), {
+      headers: getWorkspaceToken() ? { "X-Mandi-Token": getWorkspaceToken() } : {},
+    });
+  } catch (err) {
+    headerSubtitle.textContent = "Server not reachable";
+    reportError(err);
+    return;
+  }
+  if (res.status === 404 && currentMandiId !== "default") {
+    showNotice(`Workspace "${currentMandiId}" was not found. Opened the demo workspace instead.`);
+    currentMandiId = "default";
+    localStorage.setItem("boliledger_mandi", currentMandiId);
+    return fetchWorkspace();
+  }
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    headerSubtitle.textContent = "Could not load workspace";
+    showNotice(errorDetail(body, `Could not load workspace (${res.status})`));
+    return;
+  }
   appState = await res.json();
   currentMandiId = appState.mandi_id || currentMandiId;
   localStorage.setItem("boliledger_mandi", currentMandiId);
 
   const dbLabel = appState.db_backend === "postgres" ? "Supabase Postgres" : "Local SQLite";
-  const aiLabel = appState.wispr_enabled
-    ? "Wispr + Gemini AI"
-    : appState.gemini_enabled
-      ? "Gemini AI"
-      : "Local NLP (Cloud Key Not Set)";
+  // Say exactly which engines are active: Wispr transcribes, Gemini extracts, and the local
+  // parser always validates (and extracts when Gemini is not configured).
+  const engines = [];
+  if (appState.wispr_enabled) engines.push("Wispr Flow speech-to-text");
+  if (appState.gemini_enabled) engines.push("Gemini");
+  const aiLabel = engines.length
+    ? `${engines.join(" + ")}${appState.gemini_enabled ? "" : " + local parser"}`
+    : "Local parser (no cloud speech key)";
   const display = (appState.settings && appState.settings.display_name) || currentMandiId;
   const pinBadge = appState.settings && appState.settings.has_pin ? " (PIN)" : "";
   headerSubtitle.textContent = `${display} · ${dbLabel} · ${aiLabel}`;
@@ -342,10 +454,11 @@ async function fetchWorkspace() {
   document.getElementById("dbBackendBadge").textContent = `${dbLabel} · ${aiLabel}`;
   if (resetBtn) resetBtn.classList.toggle("hidden", currentMandiId !== "default");
 
+  renderWorkspaceChips(appState.workspaces || []);
   if (appState.locked) {
     document.getElementById("pinTargetMandi").textContent = currentMandiId;
     pinErrorMsg.classList.add("hidden");
-    pinUnlockModal.classList.remove("hidden");
+    openModal(pinUnlockModal);
     renderLots([]);
     updateKPIs([]);
     return;
@@ -355,16 +468,15 @@ async function fetchWorkspace() {
   updateKPIs(appState.lots || []);
   renderRegistry(appState.registry || { FARMER: [], BUYER: [], CROP: [] });
   fillSettingsForm(appState.settings || {});
-  renderWorkspaceChips(appState.workspaces || []);
-  document.getElementById("csvExportLink").href = apiUrl("/api/report/csv", true);
 }
 
 function updateKPIs(lots) {
   kpiTotal.textContent = lots.length;
   kpiLocked.textContent = lots.filter((l) => l.state === "AUCTION_LOCKED" || l.state === "TULAI_RECONCILED").length;
   kpiFlagged.textContent = lots.filter((l) => l.state === "REVIEW_FLAGGED").length;
-  const totalSettled = lots.reduce((sum, l) => sum + ((l.settlement && l.settlement.net_farmer_payable) || 0), 0);
-  kpiValue.textContent = "₹" + Math.round(totalSettled).toLocaleString("en-IN");
+  // Sum in paise to avoid floating-point drift across many lots.
+  const paise = lots.reduce((sum, l) => sum + Math.round(((l.settlement && l.settlement.net_farmer_payable) || 0) * 100), 0);
+  kpiValue.textContent = "₹" + Math.round(paise / 100).toLocaleString("en-IN");
 }
 
 function renderLots(lots) {
@@ -394,26 +506,30 @@ function renderLots(lots) {
     const card = document.createElement("div");
     card.className = `lot-card state-${lot.state}`;
 
+    // No inline event handlers: values go into data-* attributes (HTML-escaped) and a single
+    // delegated listener reads them, so a hostile buyer name cannot become JavaScript.
+    const lotId = Number(lot.lot_id);
     let anomalyHTML = "";
     if (lot.anomaly_flags && lot.anomaly_flags.length > 0) {
       anomalyHTML = lot.anomaly_flags
         .map((a) => {
+          const field = ["buyer_name", "rate_per_qtl", "net_weight_qtl"].includes(a.field) ? a.field : "";
           const hasSuggestion = a.suggested_value !== "" && a.suggested_value !== null && a.suggested_value !== undefined;
-          const inputType = a.field === "buyer_name" ? "text" : "number";
-          const inputList = a.field === "buyer_name" ? 'list="buyerOptions"' : "";
-          const placeholder = a.field === "buyer_name" ? "Enter buyer name" : a.field === "rate_per_qtl" ? "Enter rate (₹/Qtl)" : "Enter weight (Qtl)";
+          const isBuyer = field === "buyer_name";
+          const label = isBuyer ? "Buyer name" : field === "rate_per_qtl" ? "Rate (₹ per quintal)" : "Net weight (quintals)";
+          const inputId = `fix_${lotId}_${field}`;
+          const shown = field === "rate_per_qtl" ? formatINR(a.suggested_value) : String(a.suggested_value ?? "");
           const confirmBtn = hasSuggestion
-            ? `<button class="fix-btn" onclick="resolveAnomaly(${lot.lot_id}, '${escapeHtml(a.field)}', '${escapeHtml(a.suggested_value)}')">
-                Confirm ${a.field === "rate_per_qtl" ? "₹" + escapeHtml(a.suggested_value) : escapeHtml(a.suggested_value)}
-               </button>`
+            ? `<button type="button" class="fix-btn" data-action="resolve" data-lot="${lotId}" data-field="${field}" data-value="${escapeHtml(a.suggested_value)}">Confirm ${escapeHtml(shown)}</button>`
             : "";
           return `
-            <div class="anomaly-box">
-              <p>Review Required: ${escapeHtml(a.reason)}</p>
+            <div class="anomaly-box" role="alert">
+              <p>Review required: ${escapeHtml(a.reason)}</p>
               <div class="inline-fix-row">
                 ${confirmBtn}
-                <input id="fix_${lot.lot_id}_${escapeHtml(a.field)}" class="inline-fix-input" type="${inputType}" step="0.01" ${inputList} placeholder="${placeholder}" />
-                <button class="fix-btn" onclick="submitManualFix(${lot.lot_id}, '${escapeHtml(a.field)}')">Save</button>
+                <label class="visually-hidden" for="${inputId}">${label}</label>
+                <input id="${inputId}" class="inline-fix-input" type="${isBuyer ? "text" : "number"}" ${isBuyer ? 'list="buyerOptions"' : 'step="0.01" min="0" inputmode="decimal"'} placeholder="${isBuyer ? "Enter buyer name" : field === "rate_per_qtl" ? "Enter rate (₹/Qtl)" : "Enter weight (Qtl)"}" />
+                <button type="button" class="fix-btn" data-action="fix" data-lot="${lotId}" data-field="${field}">Save</button>
               </div>
             </div>`;
         })
@@ -421,15 +537,15 @@ function renderLots(lots) {
     }
 
     let settlementHTML = "";
-    if (lot.settlement && lot.settlement.net_farmer_payable) {
-      const s = lot.settlement;
+    const s = lot.settlement || {};
+    if (Object.keys(s).length > 0) {
       settlementHTML = `
         <div class="settlement-box">
-          <div class="settlement-row"><span>Billable Weight</span><span>${s.billable_weight_qtl} Qtl (${(s.billable_weight_qtl * 100).toLocaleString("en-IN")} kg)</span></div>
-          <div class="settlement-row"><span>Gross Crop Value (0% GST Exempt)</span><span>₹${s.gross_produce_value_exempt.toLocaleString("en-IN")}</span></div>
-          <div class="settlement-row"><span>Loading &amp; Weighing Fees (Hamali + Tulai)</span><span>-₹${s.total_farmer_deductions.toLocaleString("en-IN")}</span></div>
-          <div class="settlement-row total"><span>Net Farmer Payout (Kisan Patti)</span><span>₹${s.net_farmer_payable.toLocaleString("en-IN")}</span></div>
-          <div class="settlement-row"><span>Total Buyer Invoice (incl. Market Fee, Commission &amp; GST)</span><strong>₹${s.net_buyer_receivable.toLocaleString("en-IN")}</strong></div>
+          <div class="settlement-row"><span>Billable Weight</span><span>${Number(s.billable_weight_qtl)} Qtl (${(Number(s.billable_weight_qtl) * 100).toLocaleString("en-IN", { maximumFractionDigits: 1 })} kg)</span></div>
+          <div class="settlement-row"><span>Gross Crop Value (0% GST Exempt)</span><span>${formatINR(s.gross_produce_value_exempt)}</span></div>
+          <div class="settlement-row"><span>Loading &amp; Weighing Fees (Hamali + Tulai)</span><span>-${formatINR(s.total_farmer_deductions)}</span></div>
+          <div class="settlement-row total"><span>Net Farmer Payout (Kisan Patti)</span><span>${formatINR(s.net_farmer_payable)}</span></div>
+          <div class="settlement-row"><span>Total Buyer Invoice (incl. Market Fee, Commission &amp; GST)</span><strong>${formatINR(s.net_buyer_receivable)}</strong></div>
         </div>`;
     }
 
@@ -442,50 +558,54 @@ function renderLots(lots) {
     };
     const friendlyState = stateLabels[lot.state] || lot.state.replace(/_/g, " ");
 
-    const canSplit = lot.state !== "FINALIZED" && (lot.bags || 0) >= 2;
-    const splitBtn = canSplit ? `<button class="btn-subtle" onclick="openSplitLot(${lot.lot_id}, ${lot.bags})">Split Lot</button>` : "";
+    const bags = Number(lot.bags || 0);
+    // Splitting moves bags, not weight, so it is offered only before weighment.
+    const canSplit = lot.state !== "FINALIZED" && bags >= 2 && !lot.net_weight_qtl;
+    const splitBtn = canSplit ? `<button type="button" class="btn-subtle" data-action="split" data-lot="${lotId}" data-bags="${bags}">Split Lot</button>` : "";
+    const btn = (cls, action, label, extra = "") => `<button type="button" class="${cls}" data-action="${action}" data-lot="${lotId}" ${extra}>${label}</button>`;
 
     let actionsHTML = "";
     if (lot.state === "GATE_ENTRY") {
       actionsHTML = `<div class="card-actions">
-        <button class="btn-primary" onclick="openEditLot(${lot.lot_id}, 'editBuyer')">Step 2: Record Auction Bid</button>
+        ${btn("btn-primary", "edit", "Step 2: Record Auction Bid", 'data-focus="editBuyer"')}
         ${splitBtn}
-        <button class="btn-danger-subtle" onclick="deleteLot(${lot.lot_id})">Delete</button>
+        ${btn("btn-danger-subtle", "delete", "Delete")}
       </div>`;
     } else if (lot.state === "AUCTION_LOCKED") {
       actionsHTML = `<div class="card-actions">
-        <button class="btn-primary" onclick="openEditLot(${lot.lot_id}, 'editWeight')">Step 3: Enter Weight</button>
-        <button class="btn-subtle" onclick="openEditLot(${lot.lot_id})">Edit Bid</button>
+        ${btn("btn-primary", "edit", "Step 3: Enter Weight", 'data-focus="editWeight"')}
+        ${btn("btn-subtle", "edit", "Edit Bid")}
         ${splitBtn}
       </div>`;
     } else if (lot.state === "TULAI_RECONCILED") {
       actionsHTML = `<div class="card-actions">
-        <button class="btn-primary" onclick="finalizeLot(${lot.lot_id})">Step 4: Finalize &amp; Create Receipt</button>
-        <button class="btn-subtle" onclick="openEditLot(${lot.lot_id})">Edit</button>
-        ${splitBtn}
+        ${btn("btn-primary", "finalize", "Step 4: Finalize &amp; Create Receipt")}
+        ${btn("btn-subtle", "edit", "Edit")}
       </div>`;
     } else if (lot.state === "FINALIZED") {
       actionsHTML = `<div class="card-actions">
-        <button class="btn-primary" onclick="openPatti(${lot.lot_id})">View &amp; Share Receipt</button>
-        <a class="btn-secondary" href="${escapeHtml(apiUrl(`/api/lots/${lot.lot_id}/tally-xml`, true))}">Download Accounting XML</a>
+        ${btn("btn-primary", "patti", "View &amp; Share Receipt")}
+        ${btn("btn-secondary", "tally", "Download Accounting XML")}
       </div>`;
     } else {
       actionsHTML = `<div class="card-actions">
-        <button class="btn-subtle" onclick="openEditLot(${lot.lot_id})">Edit Details</button>
+        ${btn("btn-subtle", "edit", "Edit Details")}
         ${splitBtn}
       </div>`;
     }
 
+    const rate = Number(lot.rate_per_qtl || 0);
+    const weight = Number(lot.net_weight_qtl || 0);
     card.innerHTML = `
       <div class="lot-top">
-        <span class="lot-title">Lot #${lot.lot_id} · ${escapeHtml(lot.crop_name)}</span>
-        <span class="state-pill pill-${lot.state}">${escapeHtml(friendlyState)}</span>
+        <span class="lot-title">Lot #${lotId} · ${escapeHtml(lot.crop_name)}</span>
+        <span class="state-pill pill-${escapeHtml(lot.state)}">${escapeHtml(friendlyState)}</span>
       </div>
       <div class="lot-meta">
         <div class="meta-cell"><span class="meta-label">Farmer</span><span class="meta-val">${escapeHtml(lot.farmer_name)}</span></div>
         <div class="meta-cell"><span class="meta-label">Winning Buyer</span><span class="meta-val">${escapeHtml(lot.buyer_name || "Awaiting auction")}</span></div>
-        <div class="meta-cell"><span class="meta-label">Bid Price</span><span class="meta-val">${lot.rate_per_qtl ? "₹" + lot.rate_per_qtl.toLocaleString("en-IN") + " / 100 kg" : "Not bid yet"}</span></div>
-        <div class="meta-cell"><span class="meta-label">Weight &amp; Bags</span><span class="meta-val">${lot.net_weight_qtl ? lot.net_weight_qtl + " Qtl (" + lot.bags + " bags)" : lot.bags ? lot.bags + " bags (Not weighed)" : "Not weighed"}</span></div>
+        <div class="meta-cell"><span class="meta-label">Bid Price</span><span class="meta-val">${rate ? formatINR(rate) + " / 100 kg" : "Not bid yet"}</span></div>
+        <div class="meta-cell"><span class="meta-label">Weight &amp; Bags</span><span class="meta-val">${weight ? `${weight} Qtl (${bags} bags)` : bags ? `${bags} bags (Not weighed)` : "Not weighed"}</span></div>
       </div>
       ${anomalyHTML}
       ${settlementHTML}
@@ -509,7 +629,7 @@ function renderRegistry(reg) {
           <strong>${escapeHtml(item.canonical_name)}</strong>
           <span class="reg-sub">${escapeHtml(subParts.join(" • "))}</span>
         </div>
-        <button class="del-mini" onclick="deleteRegistryItem(${item.id})">✕</button>
+        <button type="button" class="del-mini" data-action="delete-registry" data-id="${Number(item.id)}" aria-label="Remove ${escapeHtml(item.canonical_name)}">✕</button>
       `;
       ul.appendChild(li);
     });
@@ -553,14 +673,12 @@ function renderWorkspaceChips(workspaces) {
 async function fetchAuditAndReports() {
   if (appState.locked) return;
   try {
-    const res = await apiFetch("/api/audit");
-    const data = await res.json();
+    const data = await apiJson("/api/audit");
     const s = data.summary || {};
     document.getElementById("repLots").textContent = s.total_lots ?? 0;
     document.getElementById("repFinalized").textContent = s.finalized_lots ?? 0;
-    document.getElementById("repApmc").textContent = "₹" + Math.round(s.total_apmc_rdf || 0).toLocaleString("en-IN");
-    document.getElementById("repAadat").textContent = "₹" + Math.round(s.total_aadat_gst || 0).toLocaleString("en-IN");
-    document.getElementById("csvExportLink").href = apiUrl("/api/report/csv", true);
+    document.getElementById("repApmc").textContent = formatINR(s.total_apmc_rdf);
+    document.getElementById("repAadat").textContent = formatINR(s.total_aadat_gst);
 
     const ul = document.getElementById("auditList");
     ul.innerHTML = "";
@@ -576,7 +694,7 @@ async function fetchAuditAndReports() {
         <div class="audit-meta">
           <span class="badge">${escapeHtml(ev.stage)}</span>
           <span class="provider-tag">${escapeHtml(ev.provider || "local")}</span>
-          <span>${ev.lot_id ? "Lot #" + ev.lot_id : "No Lot"}</span>
+          <span>${ev.lot_id ? "Lot #" + Number(ev.lot_id) : "No Lot"}</span>
           <span>• ${escapeHtml(ts)}</span>
         </div>
         <div><strong>${escapeHtml(ev.raw_transcript)}</strong></div>
@@ -584,7 +702,9 @@ async function fetchAuditAndReports() {
       `;
       ul.appendChild(li);
     });
-  } catch (_) {}
+  } catch (err) {
+    reportError(err);
+  }
 }
 
 async function switchWorkspace(mandiId) {
@@ -593,7 +713,7 @@ async function switchWorkspace(mandiId) {
   const url = new URL(window.location);
   url.searchParams.set("mandi", currentMandiId);
   window.history.replaceState({}, "", url);
-  workspaceModal.classList.add("hidden");
+  closeModalEl(workspaceModal);
   voiceBanner.classList.add("hidden");
   await fetchWorkspace();
 }
@@ -609,93 +729,98 @@ function applyVoiceResponse(data, fallbackLang) {
   speakText(feedbackText, data.tts_lang || fallbackLang);
 }
 
+function saveTextQueue() {
+  localStorage.setItem("boliledger_queue", JSON.stringify(offlineQueue));
+}
+
+function showQueuedBanner(text, isTamil) {
+  voiceBanner.classList.remove("hidden");
+  stageBadge.textContent = "OFFLINE QUEUED";
+  providerBadge.textContent = "offline";
+  confBadge.textContent = "Saved on this device";
+  rawTranscript.textContent = text;
+  ttsFeedback.textContent = isTamil
+    ? "இணையம் இல்லை. உள்ளூரில் சேமிக்கப்பட்டது; இணைப்பு வந்ததும் 'Sync Now' அழுத்தவும்."
+    : "Internet nahi hai. Entry is phone par save hai; network aane par 'Sync Now' dabayein.";
+  speakText(ttsFeedback.textContent, isTamil ? "ta-IN" : "hi-IN");
+}
+
+// Sends one utterance to the given workspace. Throws on failure.
+async function postTranscript(text, lang, mandiId) {
+  return apiJson("/api/voice/process", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ transcript: text, lang, mandi_id: mandiId }),
+  }, mandiId);
+}
+
 async function sendTranscript(text, explicitLang = null) {
   if (!text || !text.trim()) return;
   const activeLang = explicitLang || langSelect.value;
+  const isTamil = activeLang.startsWith("ta") || /[஀-௿]/.test(text);
 
-  if (simulatedOffline || !navigator.onLine) {
-    offlineQueue.push({ transcript: text, lang: activeLang, queued_at: new Date().toISOString() });
-    localStorage.setItem("boliledger_queue", JSON.stringify(offlineQueue));
+  const queue = async () => {
+    // Each queued entry remembers its workspace, so switching mandi before syncing
+    // can never apply it to the wrong ledger.
+    offlineQueue.push({ transcript: text, lang: activeLang, mandiId: currentMandiId, queued_at: new Date().toISOString() });
+    saveTextQueue();
     await updateOfflineUI();
-    voiceBanner.classList.remove("hidden");
-    stageBadge.textContent = "OFFLINE QUEUED";
-    providerBadge.textContent = "offline";
-    confBadge.textContent = "Saved Locally";
-    rawTranscript.textContent = text;
-    const isTamil = activeLang.startsWith("ta") || /[\u0B80-\u0BFF]/.test(text);
-    ttsFeedback.textContent = isTamil
-      ? "இணையம் இல்லை. ஆடியோ உள்ளூரில் சேமிக்கப்பட்டது, 4G வந்ததும் ஒத்திசைக்கப்படும்."
-      : "Internet nahi hai. Audio local save ho gaya, 4G aate hi sync hoga.";
-    speakText(ttsFeedback.textContent, isTamil ? "ta-IN" : "hi-IN");
-    return;
-  }
+    showQueuedBanner(text, isTamil);
+  };
 
-  const res = await apiFetch("/api/voice/process", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ transcript: text, lang: activeLang, mandi_id: currentMandiId }),
-  });
-  const data = await res.json();
-  applyVoiceResponse(data, activeLang);
-  if (data.lot) {
-    const idx = (appState.lots || []).findIndex((l) => l.lot_id === data.lot.lot_id);
-    if (idx >= 0) appState.lots[idx] = data.lot;
-    else appState.lots = [...(appState.lots || []), data.lot].sort((a, b) => a.lot_id - b.lot_id);
-    renderLots(appState.lots);
-    updateKPIs(appState.lots);
+  if (simulatedOffline || !navigator.onLine) return queue();
+  try {
+    const data = await postTranscript(text, activeLang, currentMandiId);
+    applyVoiceResponse(data, activeLang);
+    await fetchWorkspace();
+  } catch (err) {
+    if (err instanceof TypeError) return queue(); // network dropped mid-request
+    reportError(err);
   }
-  await fetchWorkspace();
 }
 
-window.resolveAnomaly = async function (lotId, field, value) {
+async function resolveAnomaly(lotId, field, value) {
   const activeLang = langSelect.value;
-  const res = await apiFetch("/api/lots/resolve-anomaly", {
+  const data = await apiJson("/api/lots/resolve-anomaly", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ lot_id: lotId, field, value: String(value), lang: activeLang, mandi_id: currentMandiId }),
   });
-  const data = await res.json();
-  const feedbackText = data.tts_text || data.tts_hindi;
-  ttsFeedback.textContent = feedbackText;
-  speakText(feedbackText, data.tts_lang || activeLang);
+  ttsFeedback.textContent = data.tts_text || data.tts_hindi;
+  speakText(ttsFeedback.textContent, data.tts_lang || activeLang);
   await fetchWorkspace();
-};
+}
 
-window.submitManualFix = async function (lotId, field) {
-  const inp = document.getElementById(`fix_${lotId}_${field}`);
-  if (!inp || !inp.value.trim()) return;
-  await window.resolveAnomaly(lotId, field, inp.value.trim());
-};
-
-window.finalizeLot = async function (lotId) {
+async function finalizeLot(lotId) {
+  const lot = (appState.lots || []).find((l) => l.lot_id === lotId);
+  const payable = lot && lot.settlement ? formatINR(lot.settlement.net_farmer_payable) : "";
+  if (!window.confirm(`Finalize Lot #${lotId}${payable ? ` with farmer payout ${payable}` : ""}? A finalized lot cannot be edited.`)) return;
   const activeLang = langSelect.value;
-  const res = await apiFetch(`/api/lots/${lotId}/finalize?lang=${encodeURIComponent(activeLang)}`, { method: "POST" });
-  const data = await res.json();
-  const feedbackText = data.tts_text || data.tts_hindi;
-  ttsFeedback.textContent = feedbackText;
-  speakText(feedbackText, data.tts_lang || activeLang);
+  const data = await apiJson(`/api/lots/${lotId}/finalize?lang=${encodeURIComponent(activeLang)}`, { method: "POST" });
+  ttsFeedback.textContent = data.tts_text || data.tts_hindi;
+  speakText(ttsFeedback.textContent, data.tts_lang || activeLang);
   await fetchWorkspace();
   showPattiModal(lotId, data.whatsapp_text);
-};
+}
 
-window.openPatti = async function (lotId) {
-  const activeLang = langSelect.value;
-  const res = await apiFetch(`/api/lots/${lotId}/finalize?lang=${encodeURIComponent(activeLang)}`, { method: "POST" });
-  const data = await res.json();
+// Read-only: shows the stored receipt, never recalculates a finalized lot.
+async function openPatti(lotId) {
+  const data = await apiJson(`/api/lots/${lotId}/patti?lang=${encodeURIComponent(langSelect.value)}`);
   showPattiModal(lotId, data.whatsapp_text);
-};
+}
 
-window.deleteLot = async function (lotId) {
-  await apiFetch(`/api/lots/${lotId}`, { method: "DELETE" });
+async function deleteLot(lotId) {
+  if (!window.confirm(`Delete Lot #${lotId}? This cannot be undone.`)) return;
+  await apiJson(`/api/lots/${lotId}`, { method: "DELETE" });
   await fetchWorkspace();
-};
+}
 
-window.deleteRegistryItem = async function (itemId) {
-  await apiFetch(`/api/registry/${itemId}`, { method: "DELETE" });
+async function deleteRegistryItem(itemId) {
+  await apiJson(`/api/registry/${itemId}`, { method: "DELETE" });
   await fetchWorkspace();
-};
+}
 
-window.openEditLot = function (lotId, focusFieldId = null) {
+function openEditLot(lotId, focusFieldId = null) {
   const lot = (appState.lots || []).find((l) => l.lot_id === lotId);
   if (!lot) return;
   document.getElementById("editLotTitleNum").textContent = lot.lot_id;
@@ -707,7 +832,7 @@ window.openEditLot = function (lotId, focusFieldId = null) {
   document.getElementById("editBags").value = lot.bags || 0;
   document.getElementById("editWeight").value = lot.net_weight_qtl || 0;
   document.getElementById("editCut").value = lot.deduction_kg || 0;
-  editLotModal.classList.remove("hidden");
+  openModal(editLotModal);
   if (focusFieldId) {
     const el = document.getElementById(focusFieldId);
     if (el) {
@@ -715,32 +840,56 @@ window.openEditLot = function (lotId, focusFieldId = null) {
       if (el.select) el.select();
     }
   }
-};
+}
 
-window.openSplitLot = function (lotId, bags) {
+function openSplitLot(lotId, bags) {
   document.getElementById("splitLotTitleNum").textContent = lotId;
   document.getElementById("splitLotId").value = lotId;
   const sb = document.getElementById("splitBagsInput");
   sb.value = Math.max(1, Math.floor(bags / 2));
   sb.max = Math.max(1, bags - 1);
   document.getElementById("splitNewLotId").value = "";
-  splitLotModal.classList.remove("hidden");
-};
+  openModal(splitLotModal);
+}
 
+let pattiLotId = null;
 function showPattiModal(lotId, whatsappText) {
   const modalTitle = pattiModal.querySelector(".modal-head h3");
   if (modalTitle) {
     modalTitle.textContent = langSelect.value.startsWith("ta")
-      ? "🧾 விவசாயி பட்டி (Vivasayi Patti)"
+      ? "விவசாயி பட்டி (Vivasayi Patti)"
       : langSelect.value.startsWith("mr")
-        ? "🧾 शेतकरी पट्टी (Shetkari Patti)"
-        : "🧾 किसान पट्टी (Kisan Patti)";
+        ? "शेतकरी पट्टी (Shetkari Patti)"
+        : "किसान पट्टी (Kisan Patti)";
   }
-  pattiContent.textContent = whatsappText;
-  whatsappLink.href = `https://wa.me/?text=${encodeURIComponent(whatsappText)}`;
-  tallyLink.href = apiUrl(`/api/lots/${lotId}/tally-xml`, true);
-  pattiModal.classList.remove("hidden");
+  pattiLotId = lotId;
+  pattiContent.textContent = whatsappText || "";
+  whatsappLink.href = `https://wa.me/?text=${encodeURIComponent(whatsappText || "")}`;
+  openModal(pattiModal);
 }
+
+// One delegated listener for every button rendered from data.
+document.addEventListener("click", (e) => {
+  const el = e.target.closest("[data-action]");
+  if (!el) return;
+  const lotId = Number(el.dataset.lot);
+  const action = el.dataset.action;
+  if (action === "edit") return openEditLot(lotId, el.dataset.focus || null);
+  if (action === "split") return openSplitLot(lotId, Number(el.dataset.bags));
+  withBusy(el, async () => {
+    if (action === "resolve") return resolveAnomaly(lotId, el.dataset.field, el.dataset.value);
+    if (action === "fix") {
+      const inp = document.getElementById(`fix_${lotId}_${el.dataset.field}`);
+      if (!inp || !inp.value.trim()) throw new ApiError("Enter a value first.", 0);
+      return resolveAnomaly(lotId, el.dataset.field, inp.value.trim());
+    }
+    if (action === "finalize") return finalizeLot(lotId);
+    if (action === "patti") return openPatti(lotId);
+    if (action === "tally") return downloadFile(`/api/lots/${lotId}/tally-xml`, `BoliLedger_Lot_${lotId}_Tally.xml`);
+    if (action === "delete") return deleteLot(lotId);
+    if (action === "delete-registry") return deleteRegistryItem(Number(el.dataset.id));
+  });
+});
 
 // =========================================================================
 // Universal Live Microphone: AudioWorklet 16kHz WAV + Offline IndexedDB Queue
@@ -771,13 +920,28 @@ function encodeWav16k(chunks, srcRate) {
     merged.set(c, offset);
     offset += c.length;
   }
+  // Wispr Flow and Gemini expect 16 kHz mono. Downsample by averaging each source window
+  // (a simple low-pass, so 48 kHz input does not alias); upsample by linear interpolation.
   const targetRate = 16000;
   let samples = merged;
-  if (srcRate !== targetRate && srcRate > targetRate) {
+  if (srcRate && srcRate !== targetRate) {
     const ratio = srcRate / targetRate;
     const outLen = Math.floor(merged.length / ratio);
     samples = new Float32Array(outLen);
-    for (let i = 0; i < outLen; i++) samples[i] = merged[Math.floor(i * ratio)];
+    for (let i = 0; i < outLen; i++) {
+      const start = i * ratio;
+      if (ratio > 1) {
+        const end = Math.min(merged.length, Math.floor(start + ratio));
+        let sum = 0;
+        let n = 0;
+        for (let j = Math.floor(start); j < end; j++) { sum += merged[j]; n++; }
+        samples[i] = n ? sum / n : 0;
+      } else {
+        const j = Math.floor(start);
+        const frac = start - j;
+        samples[i] = merged[j] * (1 - frac) + (merged[j + 1] ?? merged[j]) * frac;
+      }
+    }
   }
   const buffer = new ArrayBuffer(44 + samples.length * 2);
   const view = new DataView(buffer);
@@ -862,14 +1026,16 @@ async function startWavRecording() {
     : "Recording 16kHz WAV... tap button again to process";
 }
 
-async function uploadAudioBlob(wavBlob, lang) {
+async function uploadAudioBlob(wavBlob, lang, mandiId = currentMandiId) {
   const fd = new FormData();
   fd.append("file", wavBlob, "utterance.wav");
   fd.append("lang", lang);
-  fd.append("mandi_id", currentMandiId);
-  const res = await apiFetch("/api/voice/audio", { method: "POST", body: fd });
+  fd.append("mandi_id", mandiId);
+  const res = await apiFetch("/api/voice/audio", { method: "POST", body: fd }, mandiId);
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
+    // Cloud speech is down or overloaded: later taps use the browser's own recognizer.
+    if (res.status === 503 && SpeechRecognition) cloudAudioUnavailable = true;
     showMicNote(err.detail || "Cloud audio processing failed; try typing or speaking shorter.");
     return false;
   }
@@ -911,12 +1077,20 @@ async function stopWavRecording() {
   }
 
   pttLabel.textContent = "PROCESSING AUDIO...";
+  pttBtn.disabled = true;
   try {
     const ok = await uploadAudioBlob(wavBlob, langSelect.value);
     if (ok) await fetchWorkspace();
-  } catch (_) {
-    showMicNote("Network error uploading audio.");
+  } catch (err) {
+    if (err instanceof TypeError) {
+      await saveOfflineAudio(wavBlob, langSelect.value, currentMandiId);
+      await updateOfflineUI();
+      showMicNote("Network dropped. The recording is saved on this device; press Sync Now when online.");
+    } else if (err.status !== 401) {
+      showMicNote(err.message || "Audio upload failed.");
+    }
   } finally {
+    pttBtn.disabled = false;
     applyLanguageUI();
   }
 }
@@ -978,8 +1152,11 @@ async function startWebSpeechMic() {
   }
 }
 
+let cloudAudioUnavailable = false;
+
 pttBtn.addEventListener("click", () => {
   const canRecordWav =
+    !cloudAudioUnavailable &&
     (appState.gemini_enabled || appState.wispr_enabled) &&
     navigator.mediaDevices &&
     navigator.mediaDevices.getUserMedia &&
@@ -1011,14 +1188,15 @@ refreshAuditBtn.addEventListener("click", fetchAuditAndReports);
 langSelect.addEventListener("change", applyLanguageUI);
 
 sendTextBtn.addEventListener("click", () => {
-  sendTranscript(manualVoiceInput.value);
+  const text = manualVoiceInput.value;
   manualVoiceInput.value = "";
+  withBusy(sendTextBtn, () => sendTranscript(text));
 });
 
 manualVoiceInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") {
-    sendTranscript(manualVoiceInput.value);
-    manualVoiceInput.value = "";
+  if (e.key === "Enter" && !sendTextBtn.disabled) {
+    e.preventDefault();
+    sendTextBtn.click();
   }
 });
 
@@ -1039,7 +1217,10 @@ if (guideCard && toggleGuideBtn) {
 if (lotSearchInput) lotSearchInput.addEventListener("input", () => renderLots(appState.lots || []));
 if (lotStateFilter) lotStateFilter.addEventListener("change", () => renderLots(appState.lots || []));
 if (syntaxToggleBtn && syntaxPopover) {
-  syntaxToggleBtn.addEventListener("click", () => syntaxPopover.classList.toggle("hidden"));
+  syntaxToggleBtn.addEventListener("click", () => {
+    const hidden = syntaxPopover.classList.toggle("hidden");
+    syntaxToggleBtn.setAttribute("aria-expanded", String(!hidden));
+  });
 }
 
 offlineToggle.addEventListener("click", async () => {
@@ -1047,143 +1228,182 @@ offlineToggle.addEventListener("click", async () => {
   await updateOfflineUI();
 });
 
-syncNowBtn.addEventListener("click", async () => {
+// Replays queued entries in order. An entry is removed only after the server accepted it;
+// if the network fails again, the rest stay queued for the next attempt.
+syncNowBtn.addEventListener("click", () => withBusy(syncNowBtn, async () => {
   simulatedOffline = false;
-  const toSyncText = [...offlineQueue];
-  offlineQueue = [];
-  localStorage.setItem("boliledger_queue", "[]");
-  const toSyncAudio = await listOfflineAudio();
-  await clearOfflineAudio();
+  let synced = 0;
+  while (offlineQueue.length > 0) {
+    const item = offlineQueue[0];
+    const mandiId = item.mandiId || currentMandiId;
+    try {
+      const data = await postTranscript(item.transcript, item.lang || langSelect.value, mandiId);
+      if (mandiId === currentMandiId) applyVoiceResponse(data, item.lang);
+    } catch (err) {
+      if (err instanceof TypeError) {
+        showNotice(`Synced ${synced}; still offline. ${offlineQueue.length} item(s) kept on this device.`);
+        await updateOfflineUI();
+        return;
+      }
+      // The server rejected it (e.g. PIN required for that mandi). Keep it out of the loop
+      // but tell the operator instead of dropping it silently.
+      showNotice(`Could not sync "${item.transcript}" to ${mandiId}: ${err.message}`);
+    }
+    offlineQueue.shift();
+    saveTextQueue();
+    synced += 1;
+  }
+
+  const audioItems = await listOfflineAudio();
+  for (const item of audioItems) {
+    try {
+      const ok = await uploadAudioBlob(item.blob, item.lang || langSelect.value, item.mandiId || currentMandiId);
+      if (ok) await deleteOfflineAudio(item.id);
+    } catch (err) {
+      if (err instanceof TypeError) break;
+      showNotice(err.message);
+    }
+  }
   await updateOfflineUI();
+  await fetchWorkspace();
+  if (synced) showNotice(`Synced ${synced} queued entr${synced === 1 ? "y" : "ies"}.`, "success");
+}));
 
-  for (const item of toSyncText) {
-    await sendTranscript(item.transcript, item.lang || null);
-  }
-  for (const item of toSyncAudio) {
-    await uploadAudioBlob(item.blob, item.lang || langSelect.value);
-  }
-  if (toSyncAudio.length > 0) await fetchWorkspace();
-});
-
-resetBtn.addEventListener("click", async () => {
-  await apiFetch("/api/reset-demo", { method: "POST" });
+resetBtn.addEventListener("click", () => withBusy(resetBtn, async () => {
+  if (!window.confirm("Reset the demo workspace? Lots, registry and fees go back to the sample data; all demo entries are removed.")) return;
+  await apiJson("/api/reset-demo", { method: "POST" });
   voiceBanner.classList.add("hidden");
   showMicNote("");
   await fetchWorkspace();
-});
+}));
 
-closeModal.addEventListener("click", () => pattiModal.classList.add("hidden"));
+closeModal.addEventListener("click", () => closeModalEl(pattiModal));
 printPattiBtn.addEventListener("click", () => window.print());
-
-newLotBtn.addEventListener("click", () => newLotModal.classList.remove("hidden"));
-closeNewLotModal.addEventListener("click", () => newLotModal.classList.add("hidden"));
-newLotForm.addEventListener("submit", async (e) => {
+tallyLink.addEventListener("click", (e) => {
   e.preventDefault();
-  const lotNum = document.getElementById("lotNumInput").value;
-  const payload = {
-    lot_id: lotNum ? parseInt(lotNum, 10) : null,
-    farmer_name: document.getElementById("lotFarmerInput").value,
-    crop_name: document.getElementById("lotCropInput").value,
-    bags: parseInt(document.getElementById("lotBagsInput").value || "0", 10),
-  };
-  const res = await apiFetch("/api/lots", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    alert(err.detail || "Could not create lot");
-    return;
-  }
-  newLotForm.reset();
-  newLotModal.classList.add("hidden");
-  await fetchWorkspace();
+  if (pattiLotId) withBusy(tallyLink, () => downloadFile(`/api/lots/${pattiLotId}/tally-xml`, `BoliLedger_Lot_${pattiLotId}_Tally.xml`));
+});
+document.getElementById("csvExportLink").addEventListener("click", (e) => {
+  e.preventDefault();
+  withBusy(e.currentTarget, () => downloadFile("/api/report/csv", `BoliLedger_${currentMandiId}_Daily_Report.csv`));
 });
 
-closeEditLotModal.addEventListener("click", () => editLotModal.classList.add("hidden"));
-editLotForm.addEventListener("submit", async (e) => {
+newLotBtn.addEventListener("click", () => openModal(newLotModal));
+closeNewLotModal.addEventListener("click", () => closeModalEl(newLotModal));
+newLotForm.addEventListener("submit", (e) => {
   e.preventDefault();
-  const lotId = parseInt(document.getElementById("editLotId").value, 10);
-  const payload = {
-    farmer_name: document.getElementById("editFarmer").value,
-    crop_name: document.getElementById("editCrop").value,
-    buyer_name: document.getElementById("editBuyer").value,
-    rate_per_qtl: parseFloat(document.getElementById("editRate").value || "0"),
-    bags: parseInt(document.getElementById("editBags").value || "0", 10),
-    net_weight_qtl: parseFloat(document.getElementById("editWeight").value || "0"),
-    deduction_kg: parseFloat(document.getElementById("editCut").value || "0"),
-  };
-  await apiFetch(`/api/lots/${lotId}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+  const submit = newLotForm.querySelector("[type=submit]");
+  withBusy(submit, async () => {
+    const lotNum = document.getElementById("lotNumInput").value;
+    await apiJson("/api/lots", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        lot_id: lotNum ? parseInt(lotNum, 10) : null,
+        farmer_name: document.getElementById("lotFarmerInput").value.trim(),
+        crop_name: document.getElementById("lotCropInput").value.trim(),
+        bags: parseInt(document.getElementById("lotBagsInput").value || "0", 10),
+      }),
+    });
+    newLotForm.reset();
+    closeModalEl(newLotModal);
+    await fetchWorkspace();
   });
-  editLotModal.classList.add("hidden");
-  await fetchWorkspace();
 });
 
-closeSplitLotModal.addEventListener("click", () => splitLotModal.classList.add("hidden"));
-splitLotForm.addEventListener("submit", async (e) => {
+closeEditLotModal.addEventListener("click", () => closeModalEl(editLotModal));
+editLotForm.addEventListener("submit", (e) => {
   e.preventDefault();
-  const lotId = parseInt(document.getElementById("splitLotId").value, 10);
-  const splitBags = parseInt(document.getElementById("splitBagsInput").value, 10);
-  const newLotIdRaw = document.getElementById("splitNewLotId").value;
-  const res = await apiFetch(`/api/lots/${lotId}/split`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ split_bags: splitBags, new_lot_id: newLotIdRaw ? parseInt(newLotIdRaw, 10) : null }),
+  const submit = editLotForm.querySelector("[type=submit]");
+  withBusy(submit, async () => {
+    const lotId = parseInt(document.getElementById("editLotId").value, 10);
+    const data = await apiJson(`/api/lots/${lotId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        farmer_name: document.getElementById("editFarmer").value.trim(),
+        crop_name: document.getElementById("editCrop").value.trim(),
+        buyer_name: document.getElementById("editBuyer").value.trim(),
+        rate_per_qtl: parseFloat(document.getElementById("editRate").value || "0"),
+        bags: parseInt(document.getElementById("editBags").value || "0", 10),
+        net_weight_qtl: parseFloat(document.getElementById("editWeight").value || "0"),
+        deduction_kg: parseFloat(document.getElementById("editCut").value || "0"),
+      }),
+    });
+    closeModalEl(editLotModal);
+    await fetchWorkspace();
+    if (data.lot && data.lot.state === "REVIEW_FLAGGED") {
+      showNotice(`Lot #${lotId} saved, but the rate is outside today's range. Confirm it on the card.`, "warning");
+    }
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    alert(err.detail || "Could not split lot");
-    return;
-  }
-  splitLotModal.classList.add("hidden");
-  await fetchWorkspace();
 });
 
-closePinModal.addEventListener("click", () => pinUnlockModal.classList.add("hidden"));
-pinUnlockForm.addEventListener("submit", async (e) => {
+closeSplitLotModal.addEventListener("click", () => closeModalEl(splitLotModal));
+splitLotForm.addEventListener("submit", (e) => {
   e.preventDefault();
-  pinErrorMsg.classList.add("hidden");
-  const pin = document.getElementById("unlockPinInput").value;
-  const res = await fetch("/api/workspace/unlock", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ mandi_id: currentMandiId, pin }),
+  const submit = splitLotForm.querySelector("[type=submit]");
+  withBusy(submit, async () => {
+    const lotId = parseInt(document.getElementById("splitLotId").value, 10);
+    const newLotIdRaw = document.getElementById("splitNewLotId").value;
+    await apiJson(`/api/lots/${lotId}/split`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        split_bags: parseInt(document.getElementById("splitBagsInput").value, 10),
+        new_lot_id: newLotIdRaw ? parseInt(newLotIdRaw, 10) : null,
+      }),
+    });
+    closeModalEl(splitLotModal);
+    await fetchWorkspace();
   });
-  if (!res.ok) {
-    pinErrorMsg.textContent = "Incorrect PIN. Please try again.";
-    pinErrorMsg.classList.remove("hidden");
-    return;
-  }
-  const data = await res.json();
-  setWorkspaceToken(currentMandiId, data.token);
-  pinUnlockForm.reset();
-  pinUnlockModal.classList.add("hidden");
-  await fetchWorkspace();
 });
 
-workspaceBtn.addEventListener("click", () => workspaceModal.classList.remove("hidden"));
-closeWorkspaceModal.addEventListener("click", () => workspaceModal.classList.add("hidden"));
-workspaceForm.addEventListener("submit", async (e) => {
+closePinModal.addEventListener("click", () => closeModalEl(pinUnlockModal));
+pinUnlockForm.addEventListener("submit", (e) => {
   e.preventDefault();
-  const payload = {
-    mandi_id: document.getElementById("wsIdInput").value,
-    display_name: document.getElementById("wsNameInput").value || null,
-    pin: document.getElementById("wsPinInput").value || null,
-    load_sample: document.getElementById("wsSampleCheck").checked,
-  };
-  const res = await fetch("/api/workspace", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+  const submit = pinUnlockForm.querySelector("[type=submit]");
+  withBusy(submit, async () => {
+    pinErrorMsg.classList.add("hidden");
+    const res = await fetch("/api/workspace/unlock", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mandi_id: currentMandiId, pin: document.getElementById("unlockPinInput").value }),
+    });
+    if (!res.ok) {
+      pinErrorMsg.textContent = res.status === 429 ? "Too many wrong attempts. Wait a few minutes and try again." : "Incorrect PIN. Please try again.";
+      pinErrorMsg.classList.remove("hidden");
+      return;
+    }
+    const data = await res.json();
+    setWorkspaceToken(currentMandiId, data.token);
+    pinUnlockForm.reset();
+    closeModalEl(pinUnlockModal);
+    await fetchWorkspace();
   });
-  const data = await res.json();
-  if (data.token) setWorkspaceToken(data.mandi_id, data.token);
-  workspaceForm.reset();
-  await switchWorkspace(data.mandi_id);
+});
+
+workspaceBtn.addEventListener("click", () => openModal(workspaceModal));
+closeWorkspaceModal.addEventListener("click", () => closeModalEl(workspaceModal));
+workspaceForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const submit = workspaceForm.querySelector("[type=submit]");
+  withBusy(submit, async () => {
+    const res = await fetch("/api/workspace", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mandi_id: document.getElementById("wsIdInput").value,
+        display_name: document.getElementById("wsNameInput").value || null,
+        pin: document.getElementById("wsPinInput").value || null,
+        load_sample: document.getElementById("wsSampleCheck").checked,
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new ApiError(errorDetail(data, "Could not open workspace"), res.status);
+    if (data.token) setWorkspaceToken(data.mandi_id, data.token);
+    workspaceForm.reset();
+    await switchWorkspace(data.mandi_id);
+  });
 });
 
 regType.addEventListener("change", () => {
@@ -1192,58 +1412,59 @@ regType.addEventListener("change", () => {
   document.getElementById("modalMaxWrap").classList.toggle("hidden", !isCrop);
 });
 
-registryForm.addEventListener("submit", async (e) => {
+registryForm.addEventListener("submit", (e) => {
   e.preventDefault();
-  const rawAliases = document.getElementById("regAliases").value;
-  const payload = {
-    entity_type: regType.value,
-    canonical_name: document.getElementById("regName").value,
-    hindi_name: document.getElementById("regHindi").value,
-    tamil_name: document.getElementById("regTamil").value,
-    aliases: rawAliases ? rawAliases.split(",").map((s) => s.trim()).filter(Boolean) : [],
-    phone: document.getElementById("regPhone").value,
-    modal_min: parseFloat(document.getElementById("regModalMin").value || "0"),
-    modal_max: parseFloat(document.getElementById("regModalMax").value || "0"),
-  };
-  await apiFetch("/api/registry", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+  const submit = registryForm.querySelector("[type=submit]");
+  withBusy(submit, async () => {
+    const rawAliases = document.getElementById("regAliases").value;
+    await apiJson("/api/registry", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        entity_type: regType.value,
+        canonical_name: document.getElementById("regName").value.trim(),
+        hindi_name: document.getElementById("regHindi").value.trim(),
+        tamil_name: document.getElementById("regTamil").value.trim(),
+        aliases: rawAliases ? rawAliases.split(",").map((s) => s.trim()).filter(Boolean) : [],
+        phone: document.getElementById("regPhone").value.trim(),
+        modal_min: parseFloat(document.getElementById("regModalMin").value || "0"),
+        modal_max: parseFloat(document.getElementById("regModalMax").value || "0"),
+      }),
+    });
+    registryForm.reset();
+    regType.dispatchEvent(new Event("change"));
+    await fetchWorkspace();
+    showNotice("Registry entry added.", "success");
   });
-  registryForm.reset();
-  regType.dispatchEvent(new Event("change"));
-  await fetchWorkspace();
 });
 
-settingsForm.addEventListener("submit", async (e) => {
+settingsForm.addEventListener("submit", (e) => {
   e.preventDefault();
-  const payload = {
-    display_name: document.getElementById("setDisplayName").value,
-    apmc_fee_pct: parseFloat(document.getElementById("setApmcPct").value),
-    rdf_cess_pct: parseFloat(document.getElementById("setRdfPct").value),
-    aadat_pct: parseFloat(document.getElementById("setAadatPct").value),
-    hamali_per_bag: parseFloat(document.getElementById("setHamali").value),
-    tulai_per_bag: parseFloat(document.getElementById("setTulai").value),
-    apply_gst_on_aadat: document.getElementById("setGstAadat").checked,
-    pin: document.getElementById("setPin").value || null,
-    clear_pin: document.getElementById("clearPin").checked,
-  };
-  const res = await apiFetch("/api/workspace/settings", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+  const submit = settingsForm.querySelector("[type=submit]");
+  withBusy(submit, async () => {
+    const data = await apiJson("/api/workspace/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        display_name: document.getElementById("setDisplayName").value,
+        apmc_fee_pct: parseFloat(document.getElementById("setApmcPct").value),
+        rdf_cess_pct: parseFloat(document.getElementById("setRdfPct").value),
+        aadat_pct: parseFloat(document.getElementById("setAadatPct").value),
+        hamali_per_bag: parseFloat(document.getElementById("setHamali").value),
+        tulai_per_bag: parseFloat(document.getElementById("setTulai").value),
+        apply_gst_on_aadat: document.getElementById("setGstAadat").checked,
+        pin: document.getElementById("setPin").value || null,
+        clear_pin: document.getElementById("clearPin").checked,
+      }),
+    });
+    if (data.token !== null && data.token !== undefined) setWorkspaceToken(currentMandiId, data.token);
+    await fetchWorkspace();
+    showNotice("Settings saved. They apply to lots settled from now on; finalized lots keep their figures.", "success");
   });
-  const data = await res.json();
-  if (data.token !== null && data.token !== undefined) {
-    setWorkspaceToken(currentMandiId, data.token);
-  }
-  await fetchWorkspace();
 });
 
 updateOfflineUI();
 applyLanguageUI();
 fetchWorkspace().then(() => {
-  if (!hasExplicitMandi && !appState.locked) {
-    workspaceModal.classList.remove("hidden");
-  }
+  if (!hasExplicitMandi && !appState.locked) openModal(workspaceModal);
 });

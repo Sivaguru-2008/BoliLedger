@@ -2,16 +2,17 @@ import os
 import hmac
 import hashlib
 import json
+import logging
 import sqlite3
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 from urllib.parse import quote
 
-from dotenv import load_dotenv
+from .config import app_secret
 
-ENV_PATH = Path(__file__).parent.parent / ".env"
-load_dotenv(ENV_PATH)
+log = logging.getLogger("boliledger")
 
 DB_PATH = Path(os.getenv("SQLITE_PATH", "").strip() or (Path(__file__).parent / "boliledger.db"))
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -43,8 +44,16 @@ TAMIL_ALIASES: Dict[str, List[str]] = {
 }
 
 
+class DatabaseUnavailable(RuntimeError):
+    """The configured database cannot be reached. Never silently replaced by another store."""
+
+
+class WorkspaceNotFound(LookupError):
+    pass
+
+
 def _app_secret() -> bytes:
-    return (os.getenv("APP_SECRET", "").strip() or "boliledger-dev-secret-change-me").encode("utf-8")
+    return app_secret()
 
 
 def hash_pin(pin: str) -> str:
@@ -128,6 +137,10 @@ class _CursorAdapter:
     def fetchall(self) -> List[Dict[str, Any]]:
         return [dict(r) for r in self._cur.fetchall()]
 
+    @property
+    def rowcount(self) -> int:
+        return self._cur.rowcount
+
 
 class _ConnAdapter:
     def __init__(self, conn: Any, pg: bool):
@@ -143,24 +156,45 @@ class _ConnAdapter:
     def commit(self) -> None:
         self._conn.commit()
 
+    def rollback(self) -> None:
+        self._conn.rollback()
+
     def close(self) -> None:
-        # For Postgres we use a singleton connection — don't close it.
-        # For SQLite each call gets a fresh connection, so close it.
-        if not self._pg:
+        # Postgres connections are per-thread and reused, so they are not closed here;
+        # any unfinished transaction is rolled back so the next request starts clean.
+        # SQLite gets a fresh connection per call, so it is closed.
+        if self._pg:
+            try:
+                if self._conn.info.transaction_status != 0:  # not IDLE
+                    self._conn.rollback()
+            except Exception:
+                pass
+        else:
             self._conn.close()
 
+    def __enter__(self) -> "_ConnAdapter":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if exc_type is not None:
+            try:
+                self.rollback()
+            except Exception:
+                pass
+        self.close()
+
 
 # ---------------------------------------------------------------------------
-# Singleton Postgres connection (reused across requests, auto-reconnects)
-# Falls back to SQLite if Postgres is unreachable at startup.
+# Postgres: one connection per worker thread.
+# FastAPI runs sync endpoints in a thread pool and a thread serves one request at a
+# time, so a thread-local connection never has two requests' statements interleaved
+# in the same transaction (a single shared connection does).
 # ---------------------------------------------------------------------------
-_pg_conn: Any = None
-_pg_failed: bool = False  # Set True once a connect attempt fails; resets on success
+_pg_local = threading.local()
 
 
 def _get_pg_conn() -> Any:
-    """Return a live psycopg connection, reconnecting only when closed/broken."""
-    global _pg_conn
+    """Return this thread's live psycopg connection, reconnecting when closed/broken."""
     import psycopg
     from psycopg.rows import dict_row
 
@@ -177,42 +211,41 @@ def _get_pg_conn() -> Any:
             keepalives_count=3,
         )
 
-    if _pg_conn is None or _pg_conn.closed:
-        _pg_conn = _connect()
-        return _pg_conn
+    conn = getattr(_pg_local, "conn", None)
+    if conn is None or conn.closed:
+        conn = _connect()
+        _pg_local.conn = conn
+        return conn
 
-    # Ping — rollback any stale transaction state first
+    # Only this thread uses this connection, so rolling back a stale transaction here
+    # can never discard another request's work.
     try:
-        if _pg_conn.info.transaction_status != 0:  # 0 = IDLE
-            _pg_conn.rollback()
-        _pg_conn.execute("SELECT 1")
-        return _pg_conn
+        if conn.info.transaction_status != 0:  # 0 = IDLE
+            conn.rollback()
+        conn.execute("SELECT 1")
+        conn.commit()
+        return conn
     except Exception:
         try:
-            _pg_conn.close()
+            conn.close()
         except Exception:
             pass
-        _pg_conn = _connect()
-        return _pg_conn
+        conn = _connect()
+        _pg_local.conn = conn
+        return conn
 
 
 def get_conn() -> _ConnAdapter:
-    global _pg_failed
     db_url = get_database_url()
     if db_url.startswith("postgresql://"):
         try:
-            conn = _get_pg_conn()
-            _pg_failed = False  # successfully connected — clear flag
-            return _ConnAdapter(conn, pg=True)
+            return _ConnAdapter(_get_pg_conn(), pg=True)
         except Exception as exc:
-            import logging
-            logging.getLogger("boliledger").warning(
-                "Postgres unreachable (%s), falling back to SQLite", exc
-            )
-            _pg_failed = True
+            # No silent fallback to SQLite: that would split the ledger across two stores.
+            log.error("Postgres unreachable: %s", type(exc).__name__)
+            raise DatabaseUnavailable("Database is unavailable. Try again shortly.") from exc
 
-    # SQLite fallback (also primary path when DATABASE_URL not set)
-    conn = sqlite3.connect(str(DB_PATH))
+    conn = sqlite3.connect(str(DB_PATH), timeout=10)
     conn.row_factory = sqlite3.Row
     return _ConnAdapter(conn, pg=False)
 
@@ -532,26 +565,21 @@ def seed_lots(cur: _CursorAdapter, mandi_id: str = DEFAULT_MANDI_ID) -> None:
         )
 
 
+def workspace_exists(mandi_id: str) -> bool:
+    with get_conn() as conn:
+        row = conn.execute("SELECT mandi_id FROM mandi_settings WHERE mandi_id = ?", (mandi_id,)).fetchone()
+    return row is not None
+
+
 def fetch_settings(mandi_id: str = DEFAULT_MANDI_ID, include_hash: bool = False) -> Dict[str, Any]:
-    conn = get_conn()
-    cur = conn.cursor()
-    ensure_workspace(cur, mandi_id)
-    conn.commit()
-    row = cur.execute(
-        "SELECT * FROM mandi_settings WHERE mandi_id = ?", (mandi_id,)
-    ).fetchone()
-    conn.close()
-    s = dict(row) if row else {
-        "mandi_id": mandi_id,
-        "display_name": mandi_id,
-        "apmc_fee_pct": 1.5,
-        "rdf_cess_pct": 0.5,
-        "aadat_pct": 2.0,
-        "hamali_per_bag": 8.0,
-        "tulai_per_bag": 4.0,
-        "apply_gst_on_aadat": 1,
-        "pin_hash": "",
-    }
+    """Read a workspace's settings. Raises WorkspaceNotFound; never creates a workspace."""
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM mandi_settings WHERE mandi_id = ?", (mandi_id,)
+        ).fetchone()
+    if not row:
+        raise WorkspaceNotFound(mandi_id)
+    s = dict(row)
     s["apply_gst_on_aadat"] = bool(s.get("apply_gst_on_aadat", 1))
     s["has_pin"] = bool(s.get("pin_hash"))
     if not include_hash:
@@ -562,7 +590,6 @@ def fetch_settings(mandi_id: str = DEFAULT_MANDI_ID, include_hash: bool = False)
 def update_settings(mandi_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
     conn = get_conn()
     cur = conn.cursor()
-    ensure_workspace(cur, mandi_id)
     new_pin = data.get("pin")
     if data.get("clear_pin"):
         cur.execute("UPDATE mandi_settings SET pin_hash = '' WHERE mandi_id = ?", (mandi_id,))
@@ -607,7 +634,6 @@ def fetch_registry(mandi_id: str = DEFAULT_MANDI_ID) -> Dict[str, List[Dict[str,
 def add_registry_item(mandi_id: str, item: Dict[str, Any]) -> Dict[str, Any]:
     conn = get_conn()
     cur = conn.cursor()
-    ensure_workspace(cur, mandi_id)
     aliases = list(dict.fromkeys([a.strip() for a in item.get("aliases", []) if a.strip()]))
     if item.get("hindi_name") and item["hindi_name"] not in aliases:
         aliases.append(item["hindi_name"])
@@ -630,11 +656,11 @@ def add_registry_item(mandi_id: str, item: Dict[str, Any]) -> Dict[str, Any]:
             float(item.get("modal_max", 0.0) or 0.0),
         ),
     )
-    conn.commit()
     row = cur.execute(
-        "SELECT * FROM mandi_registry WHERE mandi_id = ? ORDER BY id DESC LIMIT 1",
-        (mandi_id,),
+        "SELECT * FROM mandi_registry WHERE mandi_id = ? AND entity_type = ? AND canonical_name = ? ORDER BY id DESC LIMIT 1",
+        (mandi_id, item["entity_type"].upper(), item["canonical_name"].strip()),
     ).fetchone()
+    conn.commit()
     conn.close()
     out = dict(row)
     out["aliases"] = json.loads(out["aliases_json"])
@@ -682,7 +708,6 @@ def fetch_lot(lot_id: int, mandi_id: str = DEFAULT_MANDI_ID) -> Optional[Dict[st
 def create_lot(mandi_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
     conn = get_conn()
     cur = conn.cursor()
-    ensure_workspace(cur, mandi_id)
     lot_id = data.get("lot_id")
     if not lot_id:
         row = cur.execute(
@@ -712,25 +737,37 @@ def create_lot(mandi_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
     return fetch_lot(int(lot_id), mandi_id)
 
 
-def delete_lot(lot_id: int, mandi_id: str = DEFAULT_MANDI_ID) -> None:
-    conn = get_conn()
-    conn.execute("DELETE FROM lots WHERE lot_id = ? AND mandi_id = ?", (lot_id, mandi_id))
-    conn.commit()
-    conn.close()
+def delete_lot(lot_id: int, mandi_id: str = DEFAULT_MANDI_ID) -> bool:
+    """Delete a lot that is not finalized. Returns False if nothing was deleted."""
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM lots WHERE lot_id = ? AND mandi_id = ? AND state != 'FINALIZED'",
+            (lot_id, mandi_id),
+        )
+        deleted = cur.rowcount > 0
+        conn.commit()
+    return deleted
 
 
 def split_lot(
     mandi_id: str, lot_id: int, split_bags: int, new_lot_id: Optional[int] = None
 ) -> Dict[str, Any]:
-    """Split bags from an existing non-finalized lot into a new GATE_ENTRY sub-lot."""
+    """Split bags from a lot that has not been weighed into a new GATE_ENTRY sub-lot.
+
+    Splitting after weighment would move bags without moving weight, so it is refused.
+    """
     lot = fetch_lot(lot_id, mandi_id)
     if not lot:
         raise ValueError("Source lot not found")
     if lot["state"] == "FINALIZED":
         raise ValueError("Cannot split a finalized lot")
+    if float(lot.get("net_weight_qtl") or 0) > 0:
+        raise ValueError("Cannot split a lot after weighment; correct the weighment instead")
     orig_bags = int(lot.get("bags") or 0)
     if split_bags <= 0 or split_bags >= orig_bags:
         raise ValueError(f"split_bags must be between 1 and {max(orig_bags - 1, 1)}")
+    if new_lot_id and fetch_lot(int(new_lot_id), mandi_id):
+        raise ValueError(f"Lot #{new_lot_id} already exists")
 
     conn = get_conn()
     cur = conn.cursor()

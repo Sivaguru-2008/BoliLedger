@@ -1,15 +1,10 @@
-import os
-
-os.environ.setdefault("BOLILEDGER_USE_SQLITE", "1")
-os.environ.setdefault("BOLILEDGER_DISABLE_AI", "1")
-
+"""Original end-to-end suite (kept; isolation now comes from tests/conftest.py)."""
 from fastapi.testclient import TestClient
+
 from backend.main import app
-from backend.database import init_db
 from backend.nlp_engine import normalize_indian_numbers
 from backend.settlement import compute_settlement
 
-init_db()
 client = TestClient(app)
 
 
@@ -364,7 +359,9 @@ def test_pin_auth_split_lot_audit_csv_and_audio_upload(monkeypatch):
     assert r_aud.status_code == 200
     assert r_aud.json()["summary"]["total_lots"] >= 4
 
-    r_csv = client.get(f"/api/report/csv?mandi_id={ws_id}&token={token}")
+    # Tokens are accepted only in the X-Mandi-Token header (never in URLs, which get logged).
+    assert client.get(f"/api/report/csv?mandi_id={ws_id}&token={token}").status_code == 401
+    r_csv = client.get(f"/api/report/csv?mandi_id={ws_id}", headers=headers)
     assert r_csv.status_code == 200
     assert "Net Farmer Payable" in r_csv.text
 

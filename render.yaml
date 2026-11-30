@@ -4,12 +4,22 @@ services:
     runtime: python
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
     envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.10
+      - key: APP_ENV
+        value: production
+      # Generated once by Render. Do not rotate casually: workspace PIN hashes depend on it.
+      - key: APP_SECRET
+        generateValue: true
+      # Required for persistence: Render's local disk is wiped on every deploy/restart,
+      # so without a Postgres URL all data would live in a throwaway SQLite file.
       - key: DATABASE_URL
         sync: false
       - key: GEMINI_API_KEY
         sync: false
       - key: WISPR_API_KEY
         sync: false
-      - key: CORS_ORIGINS
-        value: "*"
+      - key: SARVAM_API_KEY
+        sync: false
