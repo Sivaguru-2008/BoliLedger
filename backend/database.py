@@ -18,6 +18,7 @@ DB_PATH = Path(os.getenv("SQLITE_PATH", "").strip() or (Path(__file__).parent / 
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 DEFAULT_MANDI_ID = "default"
 
+# Regional spellings (Tamil, Tanglish, Marathi, Hindi) merged into the demo registry at start-up.
 TAMIL_ALIASES: Dict[str, List[str]] = {
     # Farmers
     "Ramesh Patidar": ["ரமேஷ் பாடிதார்", "ரமேஷ்", "பாடிதார்"],
@@ -36,11 +37,11 @@ TAMIL_ALIASES: Dict[str, List[str]] = {
     "Patel Trading Co": ["படேல் டிரேடிங்", "படேல் கம்பெனி", "படேல்", "पटेल ट्रेडिंग"],
     "Bansal Grains": ["பன்சால் கிரைன்ஸ்", "பன்சால் தானியம்", "பன்சால்"],
     # Crops (Tamil + Tanglish + Marathi)
-    "Wheat (Gehu)": ["கோதுமை", "கோதும", "godhumai", "kothumai", "gothumai", "गहू", "gahu"],
-    "Onion (Pyaz)": ["வெங்காயம்", "சின்ன வெங்காயம்", "vengayam", "vengaiyam", "कांदा", "kanda"],
-    "Potato (Aloo)": ["உருளைக்கிழங்கு", "உருளை", "urulaikizhangu", "urulai", "urulai kizhangu", "बटाटा", "बटाटे", "batata"],
+    "Wheat (Gehu)": ["கோதுமை", "கோதும", "godhumai", "kothumai", "gothumai", "गहू", "gahu", "गेहूं", "गेहूँ", "गेंहू"],
+    "Onion (Pyaz)": ["வெங்காயம்", "சின்ன வெங்காயம்", "vengayam", "vengaiyam", "कांदा", "kanda", "प्याज", "प्याज़"],
+    "Potato (Aloo)": ["உருளைக்கிழங்கு", "உருளை", "urulaikizhangu", "urulai", "urulai kizhangu", "बटाटा", "बटाटे", "batata", "आलू"],
     "Soybean": ["சோயாபீன்", "சோயா", "soyabean", "soya bean", "सोयाबीन"],
-    "Chana (Gram)": ["கொண்டைக்கடலை", "கடலை", "சுண்டல்", "kondaikadalai", "kadalai", "sundal", "हरभरा", "harbhara", "harbara"],
+    "Chana (Gram)": ["கொண்டைக்கடலை", "கடலை", "சுண்டல்", "kondaikadalai", "kadalai", "sundal", "हरभरा", "harbhara", "harbara", "चना"],
 }
 
 

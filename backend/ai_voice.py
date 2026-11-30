@@ -313,7 +313,11 @@ def _call_gemini(parts: list, kind: str = "text") -> Optional[Dict[str, Any]]:
     }
     per_attempt, total = GEMINI_BUDGET.get(kind, GEMINI_BUDGET["text"])
     deadline = time.monotonic() + total
-    healthy = _healthy(_gemini_models())
+    models = _gemini_models()
+    healthy = _healthy(models)
+    if kind == "text" and all(_model_cooldown.get(m, 0.0) > time.monotonic() for m in models):
+        # Every model failed recently and text has a local fallback: answer instantly.
+        return None
     for model in healthy + healthy[-1:]:
         remaining = deadline - time.monotonic()
         if remaining < 1.0:
@@ -487,7 +491,7 @@ def parse_audio_smart(
         raise RuntimeError("Cloud audio API key not set (set GEMINI_API_KEY or WISPR_API_KEY, or use text/browser mic input).")
     raise RuntimeError(
         "Cloud speech service is busy or unreachable, so nothing was saved. "
-        "Type the command, or tap Speak again to use the browser's speech recognition."
+        "Type the command, or try the microphone again in a minute."
     )
 
 

@@ -647,7 +647,11 @@ def match_registry_entity(
     best_score = 0.0
 
     for ent in entities:
-        candidates = [ent["canonical_name"]] + ent.get("aliases", [])
+        # Hindi/Tamil display names count as aliases: browser speech recognition returns
+        # Devanagari or Tamil script for those languages.
+        candidates = [ent["canonical_name"]] + list(ent.get("aliases") or []) + [
+            n for n in (ent.get("hindi_name"), ent.get("tamil_name")) if n
+        ]
         for cand in candidates:
             if any(ord(ch) > 127 for ch in cand):
                 if not has_non_ascii_input:
@@ -692,7 +696,7 @@ def detect_intent(normalized_text: str) -> str:
     tulai_keywords = [
         "tulai", "thulai", "weight", "quintal", "kuvintal", "kilo", "bags", "katte", "bora", "bori", "net", "gross", "tare", "cut", "katoti",
         "எடை", "நிறை", "குவிண்டால்", "கிலோ", "மூட்டை", "பை", "கழிவு", "குறைப்பு", "நிகர", "edai", "mootai", "muttai", "kazhivu",
-        "वजन", "क्विंटल", "पोती", "कपात", "poti", "kapat",
+        "वजन", "क्विंटल", "पोती", "कपात", "poti", "kapat", "कट्टे", "बोरी", "किलो", "कटौती",
     ]
     boli_keywords = [
         "rupaye", "rupees", "rate", "bhav", "boli", "traders", "agro", "mill", "exports",
@@ -1003,7 +1007,7 @@ def parse_utterance(
             "rate_per_qtl": 0.95 if rate_per_qtl > 0 else 0.30,
         })
     else:  # Stage 2: TULAI
-        bags_match = re.search(r"(\d+)\s*(?:bags?|katte|katta|bora|bori|mootai|muttai|pai|மூட்டை|பை|पोती|poti)", norm)
+        bags_match = re.search(r"(\d+)\s*(?:bags?|katte|katta|bora|bori|mootai|muttai|pai|மூட்டை|பை|पोती|poti|कट्टे|कट्टा|बोरी|बोरे|बोरियां|बैग)", norm)
         gross_tare = re.search(r"gross\s*(\d+(?:\.\d+)?)\s*(?:quintal|kuvintal|qtl)?.*?tare\s*(\d+(?:\.\d+)?)", norm)
         qtl_match = re.search(r"(\d+(?:\.\d+)?)\s*(?:quintal|kuvintal|qtl|குவிண்டால்|क्विंटल)", norm)
         kg_after_qtl = re.search(r"(?:quintal|kuvintal|qtl|குவிண்டால்|क्विंटल)\s*(\d+(?:\.\d+)?)\s*(?:kilo|kg|கிலோ|किलो)", norm)

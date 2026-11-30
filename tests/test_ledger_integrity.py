@@ -267,3 +267,20 @@ def test_reset_restores_registry_and_fees_for_a_repeatable_demo(demo):
     assert all(b["canonical_name"] != "Leftover Buyer" for b in ws["registry"]["BUYER"])
     assert ws["settings"]["apmc_fee_pct"] == 1.5
     assert sorted(l["lot_id"] for l in ws["lots"]) == [14, 15, 16]
+
+
+# --- Devanagari transcripts (what Chrome's hi-IN recognizer returns) -------------------------
+def test_devanagari_boli_opens_and_locks_a_new_lot(demo):
+    # A new lot is only opened when farmer and crop are matched, so this proves the Hindi-script
+    # names are recognised, not just inherited from an existing lot.
+    d = say(demo, "लॉट 30, महेश वर्मा, गेहूं, बाईस सौ चालीस रुपए, बंसल ग्रेन्स")
+    assert d["lot"]["lot_id"] == 30
+    assert (d["lot"]["farmer_name"], d["lot"]["crop_name"], d["lot"]["buyer_name"]) == ("Mahesh Verma", "Wheat (Gehu)", "Bansal Grains")
+    assert d["lot"]["rate_per_qtl"] == 2240 and d["lot"]["state"] == "AUCTION_LOCKED"
+
+
+def test_devanagari_weighment_reads_bags(demo):
+    say(demo, "Lot 14, Ramesh Patidar, gehu, 2240 rupaye, Gupta Traders")
+    d = say(demo, "लॉट 14 वजन 40 कट्टे 21 क्विंटल 35 किलो")
+    assert d["lot"]["bags"] == 40 and d["lot"]["net_weight_qtl"] == 21.35
+    assert d["lot"]["state"] == "TULAI_RECONCILED"

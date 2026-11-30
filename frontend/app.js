@@ -1034,8 +1034,8 @@ async function uploadAudioBlob(wavBlob, lang, mandiId = currentMandiId) {
   const res = await apiFetch("/api/voice/audio", { method: "POST", body: fd }, mandiId);
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    // Cloud speech is down or overloaded: later taps use the browser's own recognizer.
-    if (res.status === 503 && SpeechRecognition) cloudAudioUnavailable = true;
+    // Cloud speech is down or overloaded: stop routing taps to it for this session.
+    if (res.status === 503) cloudAudioRetryAt = Date.now() + 5 * 60 * 1000;
     showMicNote(err.detail || "Cloud audio processing failed; try typing or speaking shorter.");
     return false;
   }
@@ -1137,7 +1137,15 @@ async function startWebSpeechMic() {
   };
   recognition.onerror = (event) => {
     stopListeningUI();
-    showMicNote(`Mic error: ${event.error}. You can also type or dictate into the input box above.`);
+    const cloudConfigured = appState.gemini_enabled || appState.wispr_enabled;
+    // These errors mean the browser recognizer itself is unusable (no service, language, or
+    // network); later taps then record audio for the cloud provider when one is configured.
+    if (["network", "service-not-allowed", "language-not-supported"].includes(event.error) && cloudConfigured) {
+      browserSpeechUnavailable = true;
+      showMicNote(`Browser speech recognition failed (${event.error}). Tap Speak again to record for cloud transcription, or type the command.`);
+      return;
+    }
+    showMicNote(`Mic error: ${event.error}. You can also type the command.`);
   };
   recognition.onend = () => {
     stopListeningUI();
@@ -1152,22 +1160,42 @@ async function startWebSpeechMic() {
   }
 }
 
-let cloudAudioUnavailable = false;
+let cloudAudioRetryAt = 0; // after a cloud failure, skip cloud recording for 5 minutes (server cools down too)
+let browserSpeechUnavailable = false;
+let activeMicMode = null; // "browser" | "cloud" while listening
 
-pttBtn.addEventListener("click", () => {
+// Mic strategy: the browser's own recognizer (Chrome/Edge) returns text in about a second, and
+// text always has the local parser as a fallback, so it is used first. Recording audio for the
+// cloud provider (Gemini/Wispr) is used when the browser has no recognizer or it has failed.
+// Measured on 2026-11-30: Gemini audio took 30-40 s and then failed during a provider outage.
+function chooseMicMode() {
   const canRecordWav =
-    !cloudAudioUnavailable &&
+    Date.now() >= cloudAudioRetryAt &&
     (appState.gemini_enabled || appState.wispr_enabled) &&
     navigator.mediaDevices &&
     navigator.mediaDevices.getUserMedia &&
     (window.AudioContext || window.webkitAudioContext);
+  if ((simulatedOffline || !navigator.onLine) && canRecordWav) return "cloud";
+  if (SpeechRecognition && !browserSpeechUnavailable) return "browser";
+  return canRecordWav ? "cloud" : "browser";
+}
 
-  if (canRecordWav) {
-    if (isListening) stopWavRecording();
-    else startWavRecording();
-  } else {
-    if (isListening && recognition) recognition.stop();
-    else startWebSpeechMic();
+pttBtn.addEventListener("click", () => {
+  if (isListening) {
+    if (activeMicMode === "cloud") stopWavRecording();
+    else if (recognition) recognition.stop();
+    activeMicMode = null;
+    return;
+  }
+  activeMicMode = chooseMicMode();
+  if (activeMicMode === "cloud") startWavRecording();
+  else startWebSpeechMic();
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.altKey && (e.key === "m" || e.key === "M")) {
+    e.preventDefault();
+    if (!pttBtn.disabled) pttBtn.click();
   }
 });
 

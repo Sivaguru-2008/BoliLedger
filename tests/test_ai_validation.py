@@ -251,3 +251,18 @@ def test_text_falls_back_to_local_parser_when_gemini_is_down(gemini_http, demo):
     d = r.json()
     assert d["parsed"]["provider"] == "local"
     assert d["lot"]["state"] == "REVIEW_FLAGGED"  # the safety gate still holds without the model
+
+
+def test_full_outage_answers_text_instantly_from_local_parser(gemini_http, demo):
+    for model in ai_voice._gemini_models():
+        ai_voice._cool(model)
+    d = demo.post("/api/voice/process", json={"transcript": "Lot 14, Ramesh Patidar, gehu, 2240 rupaye, Gupta Traders"}).json()
+    assert gemini_http["calls"] == []  # no request to a provider known to be down
+    assert d["parsed"]["provider"] == "local" and d["lot"]["state"] == "AUCTION_LOCKED"
+
+
+def test_audio_still_tries_during_cooldown(gemini_http):
+    for model in ai_voice._gemini_models():
+        ai_voice._cool(model)
+    gemini_http["script"] = [200]
+    assert ai_voice._call_gemini([{"text": "x"}], kind="audio") == {"stage": "UNCLEAR"}
