@@ -96,12 +96,11 @@ throwaway database and never call a cloud API. See [docs/TESTING.md](docs/TESTIN
 ## Docker
 
 ```powershell
-# .env must contain APP_SECRET (32+ random characters)
+# Starts out-of-the-box with no .env file or API keys required (local SQLite + local NLP)
 docker compose up --build
 ```
 
-The image runs with `APP_ENV=production`: it refuses to start without a strong `APP_SECRET` or with
-`CORS_ORIGINS=*`. Data persists in the `boliledger_data` volume. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+Open <http://localhost:8000>. Data persists in the `boliledger_data` volume. For production deployments, set `APP_ENV=production` and a 32+ character `APP_SECRET` in `.env` (see `.env.example` and [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)).
 
 ## Documentation
 

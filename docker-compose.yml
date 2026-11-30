@@ -8,9 +8,9 @@ services:
       - "8000:8000"
     environment:
       PORT: "8000"
-      APP_ENV: ${APP_ENV:-production}
-      # No default: compose refuses to start without a real secret.
-      APP_SECRET: ${APP_SECRET:?Set APP_SECRET (32+ random characters) in .env; see .env.example}
+      APP_ENV: ${APP_ENV:-development}
+      # Optional in development (uses local fallback). Set APP_ENV=production + 32+ char APP_SECRET for production.
+      APP_SECRET: ${APP_SECRET:-}
       SQLITE_PATH: /app/data/boliledger.db
       DATABASE_URL: ${DATABASE_URL:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}

@@ -41,12 +41,10 @@ jobs:
             echo "Production started with a weak APP_SECRET" && exit 1
           fi
 
-      - name: Compose file requires APP_SECRET
+      - name: Compose file starts without .env or secrets
         run: |
-          if docker compose config -q 2>/dev/null; then
-            echo "docker compose accepted a missing APP_SECRET" && exit 1
-          fi
-          APP_SECRET=ci-placeholder-value-that-is-long-enough docker compose config -q
+          docker compose config -q
+          APP_ENV=production APP_SECRET=ci-placeholder-value-that-is-long-enough docker compose config -q
 
   dependency-audit:
     runs-on: ubuntu-latest
