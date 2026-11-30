@@ -5,7 +5,13 @@ throwaway SQLite file, cloud AI is disabled and any DATABASE_URL from a develope
 .env is ignored, so tests can never touch a real database or call a paid API.
 """
 import os
+import sys
 import tempfile
+from pathlib import Path
+
+_ROOT = str(Path(__file__).resolve().parent.parent)
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
 
 _TMP_DIR = tempfile.mkdtemp(prefix="boliledger-tests-")
 os.environ["SQLITE_PATH"] = os.path.join(_TMP_DIR, "test.db")
