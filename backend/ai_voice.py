@@ -3,6 +3,8 @@ import json
 import logging
 import os
 import re
+import threading
+import time
 from typing import Any, Dict, Optional, Tuple
 
 import httpx
@@ -260,7 +262,45 @@ def _gemini_payload_to_result(
     )
 
 
-def _call_gemini(parts: list) -> Optional[Dict[str, Any]]:
+# Default order measured on 2026-11-30 against a real key: the lite model answered in ~1-2 s
+# while gemini-3.5-flash returned 503 on every attempt. Both are overridable from .env.
+DEFAULT_GEMINI_MODEL = "gemini-3.1-flash-lite"
+DEFAULT_GEMINI_FALLBACK_MODEL = "gemini-3.5-flash"
+
+# Time budgets (seconds). Text has a deterministic local fallback, so it gives up quickly;
+# audio has no server-side alternative, so it may wait longer but is still bounded.
+GEMINI_BUDGET = {"text": (8.0, 12.0), "audio": (25.0, 40.0)}  # (per attempt, whole request)
+GEMINI_COOLDOWN_SECONDS = 300.0  # skip a model this long after 429/5xx/timeout
+_model_cooldown: Dict[str, float] = {}
+_cooldown_lock = threading.Lock()
+
+
+def _gemini_models() -> list:
+    primary = os.getenv("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL
+    fallback = os.getenv("GEMINI_FALLBACK_MODEL", "").strip() or DEFAULT_GEMINI_FALLBACK_MODEL
+    return list(dict.fromkeys([primary, fallback]))
+
+
+def _cool(model: str, seconds: float = GEMINI_COOLDOWN_SECONDS) -> None:
+    with _cooldown_lock:
+        _model_cooldown[model] = time.monotonic() + seconds
+
+
+def _healthy(models: list) -> list:
+    now = time.monotonic()
+    with _cooldown_lock:
+        ok = [m for m in models if _model_cooldown.get(m, 0.0) <= now]
+    # Never return an empty plan: if everything is cooling down, still try the last model.
+    return ok or models[-1:]
+
+
+def _call_gemini(parts: list, kind: str = "text") -> Optional[Dict[str, Any]]:
+    """One extraction from Gemini within a fixed time budget, or None.
+
+    Models that are overloaded (429/5xx) or time out are skipped for a few minutes, so a
+    provider outage costs one slow request instead of slowing every request. The last
+    healthy model gets one retry because overload errors are often momentary.
+    """
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key or os.getenv("BOLILEDGER_DISABLE_AI") == "1":
         return None
@@ -271,29 +311,45 @@ def _call_gemini(parts: list) -> Optional[Dict[str, Any]]:
             "responseMimeType": "application/json",
         },
     }
-    primary = os.getenv("GEMINI_MODEL", "gemini-3.5-flash")
-    fallback = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.1-flash-lite")
-    models = list(dict.fromkeys([m for m in (primary, fallback) if m]))
-    for model in models:
+    per_attempt, total = GEMINI_BUDGET.get(kind, GEMINI_BUDGET["text"])
+    deadline = time.monotonic() + total
+    healthy = _healthy(_gemini_models())
+    for model in healthy + healthy[-1:]:
+        remaining = deadline - time.monotonic()
+        if remaining < 1.0:
+            log.warning("Gemini %s budget of %.0f s used up", kind, total)
+            break
         try:
             # Key goes in a header, not the URL, so it never appears in request logs.
             resp = httpx.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                 json=body,
                 headers={"x-goog-api-key": api_key},
-                timeout=20.0,
+                timeout=min(per_attempt, remaining),
             )
-            if resp.status_code == 200:
-                data = resp.json()
-                text = data["candidates"][0]["content"]["parts"][0]["text"]
-                parsed = json.loads(text)
-                return parsed if isinstance(parsed, dict) else None
-            log.warning("Gemini model %s returned HTTP %s", model, resp.status_code)
-            if resp.status_code not in (404, 429, 500, 503):
-                return None
-        except (httpx.HTTPError, KeyError, IndexError, ValueError, TypeError) as exc:
+        except httpx.TimeoutException:
+            log.warning("Gemini model %s timed out; skipping it for %.0f s", model, GEMINI_COOLDOWN_SECONDS)
+            _cool(model)
+            continue
+        except httpx.HTTPError as exc:
             log.warning("Gemini call to %s failed: %s", model, type(exc).__name__)
             continue
+        if resp.status_code == 200:
+            try:
+                text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+                parsed = json.loads(text)
+            except (KeyError, IndexError, ValueError, TypeError) as exc:
+                log.warning("Gemini model %s returned an unusable body: %s", model, type(exc).__name__)
+                continue
+            return parsed if isinstance(parsed, dict) else None
+        log.warning("Gemini model %s returned HTTP %s", model, resp.status_code)
+        if resp.status_code in (429, 500, 502, 503, 504):
+            _cool(model)
+            continue
+        if resp.status_code == 404:  # model name not available to this key
+            _cool(model, 3600.0)
+            continue
+        return None  # 400/401/403: configuration problem; retrying will not help
     return None
 
 
@@ -414,7 +470,7 @@ def parse_audio_smart(
         gemini_json = _call_gemini([
             {"text": prompt},
             {"inline_data": {"mime_type": mime_type or "audio/wav", "data": audio_b64}},
-        ])
+        ], kind="audio")
         if gemini_json and gemini_json.get("transcript"):
             try:
                 return _gemini_payload_to_result(
@@ -429,7 +485,10 @@ def parse_audio_smart(
     caps = ai_capabilities()
     if not caps["wispr_enabled"] and not caps["gemini_enabled"]:
         raise RuntimeError("Cloud audio API key not set (set GEMINI_API_KEY or WISPR_API_KEY, or use text/browser mic input).")
-    raise RuntimeError("No cloud audio API succeeded. Check GEMINI_API_KEY or WISPR_API_KEY.")
+    raise RuntimeError(
+        "Cloud speech service is busy or unreachable, so nothing was saved. "
+        "Type the command, or tap Speak again to use the browser's speech recognition."
+    )
 
 
 def synthesize_tts_sarvam(text: str, lang: str = "hi-IN") -> Optional[str]:

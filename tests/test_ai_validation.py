@@ -176,3 +176,78 @@ def test_wispr_failure_is_reported_not_guessed(monkeypatch, demo, caplog):
 def test_english_requests_force_english():
     assert ai_voice._wispr_languages("en-IN") == ["en"]
     assert ai_voice._wispr_languages("ta-IN") == ["ta", "en"]
+
+
+# --- Gemini outage handling (live check on 2026-11-30 saw repeated 503s) ---------------------
+@pytest.fixture()
+def gemini_http(monkeypatch):
+    """Real _call_gemini with a scripted HTTP layer. Each entry is a status code or 'timeout'."""
+    import httpx
+
+    ai_voice._model_cooldown.clear()
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.delenv("BOLILEDGER_DISABLE_AI", raising=False)
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    monkeypatch.delenv("GEMINI_FALLBACK_MODEL", raising=False)
+    state = {"script": [], "calls": [], "now": 1000.0}
+    # Simulated clock: a timeout consumes its full timeout, as it would in reality.
+    monkeypatch.setattr(ai_voice.time, "monotonic", lambda: state["now"])
+
+    class Resp:
+        def __init__(self, status):
+            self.status_code = status
+
+        def json(self):
+            return {"candidates": [{"content": {"parts": [{"text": '{"stage": "UNCLEAR"}'}]}}]}
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        model = url.split("/models/")[1].split(":")[0]
+        state["calls"].append((model, timeout))
+        outcome = state["script"].pop(0) if state["script"] else 200
+        if outcome == "timeout":
+            state["now"] += timeout
+            raise httpx.ReadTimeout("slow")
+        return Resp(outcome)
+
+    monkeypatch.setattr(ai_voice.httpx, "post", fake_post)
+    yield state
+    ai_voice._model_cooldown.clear()
+
+
+def test_overloaded_model_is_skipped_on_the_next_request(gemini_http):
+    primary, fallback = ai_voice._gemini_models()
+    gemini_http["script"] = [503, 200]
+    assert ai_voice._call_gemini([{"text": "x"}]) == {"stage": "UNCLEAR"}
+    assert [m for m, _ in gemini_http["calls"]] == [primary, fallback]
+    gemini_http["calls"].clear()
+    assert ai_voice._call_gemini([{"text": "x"}]) == {"stage": "UNCLEAR"}
+    assert [m for m, _ in gemini_http["calls"]] == [fallback]  # no wasted call on the overloaded model
+
+
+def test_timeouts_are_bounded_and_cooled(gemini_http):
+    gemini_http["script"] = ["timeout", "timeout", "timeout"]
+    assert ai_voice._call_gemini([{"text": "x"}], kind="text") is None
+    per_attempt, total = ai_voice.GEMINI_BUDGET["text"]
+    assert all(t <= per_attempt for _, t in gemini_http["calls"])
+    assert sum(t for _, t in gemini_http["calls"]) <= total + 0.01  # 8 s + 4 s, then give up
+    assert all(m in ai_voice._model_cooldown for m in ai_voice._gemini_models())
+
+
+def test_auth_errors_are_not_retried(gemini_http):
+    gemini_http["script"] = [401]
+    assert ai_voice._call_gemini([{"text": "x"}]) is None
+    assert len(gemini_http["calls"]) == 1
+
+
+def test_momentary_overload_gets_one_retry(gemini_http):
+    gemini_http["script"] = [503, 503, 200]  # primary, fallback, fallback retry
+    assert ai_voice._call_gemini([{"text": "x"}]) == {"stage": "UNCLEAR"}
+    assert len(gemini_http["calls"]) == 3
+
+
+def test_text_falls_back_to_local_parser_when_gemini_is_down(gemini_http, demo):
+    gemini_http["script"] = [503, 503, 503]
+    r = demo.post("/api/voice/process", json={"transcript": "Lot 15, Ganesh Jadhav, pyaz, baais hazar rupaye, Mahalaxmi Exports"})
+    d = r.json()
+    assert d["parsed"]["provider"] == "local"
+    assert d["lot"]["state"] == "REVIEW_FLAGGED"  # the safety gate still holds without the model

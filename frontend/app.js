@@ -1034,6 +1034,8 @@ async function uploadAudioBlob(wavBlob, lang, mandiId = currentMandiId) {
   const res = await apiFetch("/api/voice/audio", { method: "POST", body: fd }, mandiId);
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
+    // Cloud speech is down or overloaded: later taps use the browser's own recognizer.
+    if (res.status === 503 && SpeechRecognition) cloudAudioUnavailable = true;
     showMicNote(err.detail || "Cloud audio processing failed; try typing or speaking shorter.");
     return false;
   }
@@ -1150,8 +1152,11 @@ async function startWebSpeechMic() {
   }
 }
 
+let cloudAudioUnavailable = false;
+
 pttBtn.addEventListener("click", () => {
   const canRecordWav =
+    !cloudAudioUnavailable &&
     (appState.gemini_enabled || appState.wispr_enabled) &&
     navigator.mediaDevices &&
     navigator.mediaDevices.getUserMedia &&
